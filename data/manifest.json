@@ -1,0 +1,51 @@
+{
+  "dataset": "USFS Timber First-Price Sealed-Bid Auctions (Homogenised Per-Unit Bids)",
+  "source_url": "https://raw.githubusercontent.com/cran/qdfauction/master/data/timber.rda",
+  "source_documentation_url": "https://raw.githubusercontent.com/cran/qdfauction/master/man/timber.Rd",
+  "cran_package": "qdfauction 0.3.0",
+  "primary_citations": [
+    "Lu, J. and Perrigne, I. (2008). Estimating risk aversion from ascending and sealed-bid auctions: the case of timber auction data. Journal of Applied Econometrics, 23(7), 871-896. DOI: 10.1002/jae.1032",
+    "JAE Data Archive DOI: 10.15456/jae.2022319.0720356598",
+    "Guerre, E., Perrigne, I., and Vuong, Q. (2000). Optimal Nonparametric Estimation of First-Price Auctions. Econometrica, 68(3), 525-574.",
+    "Haile, P. A., Hong, H., and Shum, M. (2003). Nonparametric Tests for Common Values in First-Price Sealed-Bid Auctions. Cowles Foundation Discussion Paper 1445."
+  ],
+  "units": "Homogenised USD per unit of timber (rescaled to average lot appraisal and volume within each bidder-count stratum)",
+  "strata": {
+    "n2": {
+      "n_auctions": 107,
+      "n_bidders": 2,
+      "n_bids": 214,
+      "min_bid": 19.908793,
+      "max_bid": 363.385924,
+      "mean_bid": 78.914295
+    },
+    "n3": {
+      "n_auctions": 108,
+      "n_bidders": 3,
+      "n_bids": 324,
+      "min_bid": 6.945611,
+      "max_bid": 475.230954,
+      "mean_bid": 77.203013
+    }
+  },
+  "total_auctions": 215,
+  "total_bids": 538,
+  "files": {
+    "data/timber_raw.rda": {
+      "bytes": 4212,
+      "sha256": "c2f7dff414402a61a751d0fa4365562ce849dde4d1ab1952c4753d6793d38598"
+    },
+    "data/usfs_timber_n2.csv": {
+      "bytes": 2735,
+      "sha256": "5f9045518f3af840b67200a9f011fdd664126330d59dba38c354adb6064f3d14"
+    },
+    "data/usfs_timber_n3.csv": {
+      "bytes": 3862,
+      "sha256": "205d5e8770147b16faa14eb46549368756df9c5c828bfec6d809b861ab7d74e4"
+    },
+    "data/usfs_timber_all.csv": {
+      "bytes": 10891,
+      "sha256": "ba13e963c12e365f5a2304702b57def0290a16866c4145c40f4d3b368b9c50b9"
+    }
+  }
+}
