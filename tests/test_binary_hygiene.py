@@ -1,4 +1,4 @@
-"""Binary hygiene, security, disassembly, and zero-leak tests for gpv-silicon."""
+"""Binary hygiene, security, full disassembly reg-31 audit, and zero-leak tests."""
 
 from __future__ import annotations
 
@@ -10,9 +10,21 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN_PATH = ROOT / "dist" / "gpv_arm64"
 MAX_BINARY_BYTES = 65_536
 
-LEAK_RE = re.compile(r"/Users/[A-Za-z0-9_.-]+|/Volumes/[A-Za-z0-9_.-]+|@gmail\.com")
-TEXT_SUFFIXES = {".py", ".c", ".h", ".md", ".toml", ".json", ".sh"}
+LEAK_RE = re.compile(
+    r"/Users/[A-Za-z0-9_.-]+|/Volumes/[A-Za-z0-9_.-]+|[A-Za-z]:\\Users\\[A-Za-z0-9_.-]+|@(?:gmail|yahoo|hotmail|outlook|icloud)\.com"
+)
+TEXT_SUFFIXES = {".py", ".c", ".h", ".md", ".toml", ".json", ".sh", ".csv", ".txt", ".yml", ".yaml", ".cfg", ".ini", ".Rd", ".R"}
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "build", "dist", ".venv"}
+
+# Only explicitly allowed stack-pointer uses in the entire disassembly
+ALLOWED_SP_LINE_RE = re.compile(
+    r"^\s*[0-9a-f]+\s+[0-9a-f]{8}\s+("
+    r"(?:sub|add)\s+sp,\s*sp,\s*#0x[0-9a-f]+"
+    r"|mov\s+x\d+,\s*sp"
+    r"|add\s+x\d+,\s*sp,\s*#0x[0-9a-f]+"
+    r"|(?:stp|ldp|str|ldr)\s+[a-z0-9]+(?:\s*,\s*[a-z0-9]+)?,\s*\[sp(?:,\s*#-?0x[0-9a-f]+)?\](?:!|,\s*#0x[0-9a-f]+)?"
+    r")\s*$"
+)
 
 
 def test_binary_exists_and_size_budget() -> None:
@@ -34,29 +46,46 @@ def test_codesign_valid() -> None:
     assert "valid on disk" in combined and "satisfies its Designated Requirement" in combined
 
 
-def test_disassembly_neon_and_reg31_hygiene() -> None:
+def test_disassembly_neon_and_full_reg31_audit() -> None:
     res = subprocess.run(["otool", "-tvj", str(BIN_PATH)], check=False, capture_output=True, text=True, timeout=10)
     assert res.returncode == 0, f"otool failed: {res.stderr}"
     dis = res.stdout
+    lines = dis.splitlines()
+
+    instr_lines = [ln for ln in lines if re.match(r"^[0-9a-f]{16}\s+[0-9a-f]{8}\s+", ln)]
+    assert len(instr_lines) >= 1500, f"Unexpectedly few instructions decoded: {len(instr_lines)}"
 
     # Genuine 128-bit FP64 NEON .2d opcodes
-    neon_lines = [ln for ln in dis.splitlines() if re.search(r"\.2d\b", ln)]
+    neon_lines = [ln for ln in instr_lines if re.search(r"\.2d\b", ln)]
     assert len(neon_lines) >= 80, f"Expected >= 80 NEON .2d instructions, got {len(neon_lines)}"
 
     # Direct XNU syscalls
-    svc_lines = [ln for ln in dis.splitlines() if re.search(r"\bsvc\s+#0x80\b", ln)]
+    svc_lines = [ln for ln in instr_lines if re.search(r"\bsvc\s+#0x80\b", ln)]
     assert len(svc_lines) >= 6, f"Expected >= 6 direct svc #0x80 syscalls, got {len(svc_lines)}"
 
-    # Reg-31 & NaN-unsafe opcode guards across ENTIRE disassembly
-    reg31_sub_sp = re.findall(r"\bsub\s+x\d+,\s*x\d+,\s*sp\b", dis)
-    reg31_mov_xzr = re.findall(r"\bmov\s+x\d+,\s*xzr\b", dis)
-    reg31_orr_sp = re.findall(r"\borr\s+x\d+,\s*xzr,\s*sp\b", dis)
-    nan_unsafe = re.findall(r"\bf(max|min)nm\b", dis)
+    # Full instruction-by-instruction audit:
+    # 1. Zero NaN-suppressing fmaxnm / fminnm
+    # 2. Zero external stubs or indirect jump/call instructions (blr / br)
+    # 3. Zero forbidden XZR/SP reg-31 confusions; every `sp` reference must match explicit stack-frame whitelist
+    bad_sp: list[str] = []
+    bad_reg31: list[str] = []
+    bad_nan: list[str] = []
+    bad_ext: list[str] = []
 
-    assert not reg31_sub_sp, f"Forbidden reg-31 sub-from-SP instructions: {reg31_sub_sp}"
-    assert not reg31_mov_xzr, f"Forbidden reg-31 mov-from-XZR instructions: {reg31_mov_xzr}"
-    assert not reg31_orr_sp, f"Forbidden reg-31 orr-with-SP instructions: {reg31_orr_sp}"
-    assert not nan_unsafe, f"Forbidden NaN-suppressing fmaxnm/fminnm instructions: {nan_unsafe}"
+    for ln in instr_lines:
+        if re.search(r"\bf(?:max|min)nm\b", ln):
+            bad_nan.append(ln)
+        if re.search(r"\b(?:blr|br)\b|symbol stub|__stubs", ln):
+            bad_ext.append(ln)
+        if re.search(r"\bmov\s+x\d+,\s*xzr\b|\borr\s+x\d+,\s*xzr,\s*sp\b|\bsub\s+x\d+,\s*x\d+,\s*sp\b", ln):
+            bad_reg31.append(ln)
+        if re.search(r"\bsp\b", ln) and not ALLOWED_SP_LINE_RE.match(ln):
+            bad_sp.append(ln)
+
+    assert not bad_nan, "Forbidden NaN-suppressing fmaxnm/fminnm instructions:\n" + "\n".join(bad_nan)
+    assert not bad_ext, "Forbidden indirect/stub call instructions:\n" + "\n".join(bad_ext)
+    assert not bad_reg31, "Forbidden reg-31 XZR/SP instructions:\n" + "\n".join(bad_reg31)
+    assert not bad_sp, "Unexpected non-whitelisted SP instruction(s) in disassembly:\n" + "\n".join(bad_sp)
 
 
 def test_zero_github_workflows() -> None:
@@ -67,7 +96,8 @@ def test_zero_github_workflows() -> None:
 def test_zero_personal_path_or_email_leaks() -> None:
     hits: list[str] = []
     for path in ROOT.rglob("*"):
-        if any(part in SKIP_DIRS for part in path.parts):
+        rel = path.relative_to(ROOT)
+        if any(part in SKIP_DIRS for part in rel.parts):
             continue
         if not path.is_file() or path.suffix not in TEXT_SUFFIXES:
             continue
@@ -75,5 +105,5 @@ def test_zero_personal_path_or_email_leaks() -> None:
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         for m in LEAK_RE.finditer(text):
-            hits.append(f"{path.relative_to(ROOT)}: {m.group(0)}")
-    assert not hits, "Found personal path or Gmail leaks:\n" + "\n".join(hits)
+            hits.append(f"{rel}: {m.group(0)}")
+    assert not hits, "Found personal path or email leaks:\n" + "\n".join(hits)

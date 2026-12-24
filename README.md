@@ -2,7 +2,7 @@
 
 # `gpv-silicon`
 
-**Guerre, Perrigne & Vuong (2000) Nonparametric First-Price Sealed-Bid Auction Identification, Myerson (1981) Optimal Reserve Counterfactual & Auction-Clustered Bootstrap Confidence Bands in Raw Hand-Emitted ARM64 + NEON Machine Code.**
+**Guerre, Perrigne & Vuong (2000) Nonparametric First-Price Sealed-Bid Auction Identification, Right-Truncated Myerson (1981) Optimal Reserve Counterfactual & Auction-Clustered Bootstrap Confidence Bands in Raw Hand-Emitted ARM64 + NEON Machine Code.**
 
 Zero C compiler, zero assembler, zero linker, zero `libc`/`libm` calls: `silicon/build_gpv.py` writes raw 32-bit little-endian AArch64 + 128-bit FP64 NEON `.2d` instruction words directly into a signed 16,630-byte macOS Mach-O executable (`dist/gpv_arm64`) using direct XNU kernel traps (`svc #0x80`).
 
@@ -16,8 +16,8 @@ Zero C compiler, zero assembler, zero linker, zero `libc`/`libm` calls: `silicon
 
 - **Dataset:** U.S. Forest Service (USFS) Timber First-Price Sealed-Bid Auctions (homogenised per-unit bids in USD/unit, removing lot appraisal and timber-volume heterogeneity within each bidder-count stratum).
 - **Source URL:** `https://raw.githubusercontent.com/cran/qdfauction/master/data/timber.rda` (CRAN package `qdfauction` v0.3.0; documentation `man/timber.Rd`).
-- **SHA-256 (`data/timber_raw.rda`):** `c2f7dff414402a61a751d0fa4365562ce849dde4d1ab1952c4753d6793d38598` (4,212 B). All extracted CSVs are pinned in `data/manifest.json` and verified read-only by `scripts/fetch_usfs_timber.py --verify-only`.
-- **Sample Size:** **215 sealed-bid auctions / 538 bids** split into two strata:
+- **SHA-256 (`data/timber_raw.rda`):** `c2f7dff414402a61a751d0fa4365562ce849dde4d1ab1952c4753d6793d38598` (4,212 B). All extracted CSVs are pinned in `data/manifest.json` and strictly enforced on fetch and `--verify-only` by `scripts/fetch_usfs_timber.py`.
+- **Sample Size:** **215 sealed-bid auctions / 538 bids** split into two separate bidder-count strata:
   - **`n2`:** 107 auctions × 2 bidders = 214 bids (`[$19.91, $363.39]`, mean `$78.91/unit`).
   - **`n3`:** 108 auctions × 3 bidders = 324 bids (`[$6.95, $475.23]`, mean `$77.20/unit`).
 - **Citations:**
@@ -28,12 +28,45 @@ Zero C compiler, zero assembler, zero linker, zero `libc`/`libm` calls: `silicon
 
 ### Empirical GPV Estimates (`dist/gpv_arm64`, Triweight Kernel, `B = 5,000` Auction-Clustered Bootstrap)
 
-| Stratum | Auctions ($L$) | Bidders ($I$) | Trimmed Bids ($N_{\text{trim}}/N$) | $h_G$ ($/unit) | $h_f$ ($/unit) | Mean Bid Shading $(v-b)/v$ [95% CI] | No-Reserve $R(0)$ | Optimal Reserve $r^*$ | Maximized $R(r^*)$ ($\Delta\%$) | Sup-$t$ $c_{0.95}$ ($v$, $f$) |
-|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|
-| **`n2`** | 107 | 2 | 190 / 214 | 25.65 | 79.28 | **38.97%** [35.21%, 42.43%] | $86.64 | **$83.75** | **$92.29 (+6.53%)** | 3.461, 3.598 |
-| **`n3`** | 108 | 3 | 304 / 324 | 25.25 | 46.82 | **29.14%** [25.89%, 31.53%] | $89.21 | **$63.64** | **$89.65 (+0.50%)** | 3.641, 3.698 |
+All reserve counterfactuals in the default table evaluate a **discretized, right-truncated valuation distribution** on $[0, \hat{q}_{0.92}(\hat{v})]$ ($M=64$ grid points, rescaled by raw integrated mass $\hat{F}_{\text{raw}}(\hat{q}_{0.92})$ so $\tilde{F}(\hat{q}_{0.92}) = 1$, assuming seller's own valuation $v_0 = 0$). Bracketed intervals on scalar summaries are **95% auction-clustered percentile bootstrap CIs** (`B = 5,000`, `0 / 320,000` sparse grid fallbacks and `0 / 5,000` empty-trim fallbacks in both strata); uniform sup-$t$ critical values $c_{0.95}$ apply to the functional curves $\hat{v}(b)$ and $\hat{f}(v)$.
 
-Moving from 2-bidder (`n2`) to 3-bidder (`n3`) USFS auctions reduces average bid shading by **9.83 percentage points** (`38.97%` -> `29.14%`) and shrinks the marginal expected-revenue gain from an optimal Myerson reserve from **+6.53%** down to **+0.50%** — the classic Bulow–Klemperer competition effect recovered directly from primary-source USFS timber bids.
+| Stratum | Auctions ($L$) | Bidders ($I$) | Trimmed Bids ($N_{\text{trim}}/N$) | $h_G$, $h_f$ ($/unit) | Mean Bid Shading $(v-b)/v$ [95% CI] | Raw Mass on $[0, \hat{q}_{0.92}]$ (Excl. Tail) | Truncated $R(0)$ [95% CI] | Truncated $r^*$ [95% CI] ($\Delta v$) | Truncated $R(r^*)$ ($\Delta\%$ [95% CI]) | Sup-$t$ $c_{0.95}$ ($v$, $f$) |
+|---|---:|---:|---:|---:|---|---:|---|---|---|---:|
+| **`n2`** | 107 | 2 | 190 / 214 | 25.65, 79.28 | **38.97%** [35.21%, 42.43%] | 0.9077 (9.23%) | $86.64 [$79.42, $98.69] | **$83.75** [$75.38, $92.13] ($8.38) | **$92.29** (+6.53% [+5.54%, +7.36%]) | 3.461, 3.598 |
+| **`n3`** | 108 | 3 | 304 / 324 | 25.25, 46.82 | **29.14%** [25.89%, 31.53%] | 0.9153 (8.47%) | $89.21 [$81.71, $98.49] | **$63.64** [$57.86, $69.43] ($5.79) | **$89.65** (+0.50% [+0.32%, +0.68%]) | 3.641, 3.698 |
+
+Descriptively, the 3-bidder stratum (`n3`) exhibits **9.83 percentage points** lower mean bid shading (`29.14%` vs `38.97%`) and a smaller relative reserve gain on the right-truncated support (`+0.50%` / `+$0.44` vs `+6.53%` / `+$5.66`) than the 2-bidder stratum (`n2`). Because `n2` and `n3` are separate bidder-count strata rather than a ceteris paribus addition of a bidder from an identical valuation distribution, this is **not** a causal Bulow–Klemperer test (indeed, `n3` no-reserve revenue `$89.21` is below `n2` truncated-support optimal-reserve revenue `$92.29`).
+
+### Disclosure 1: Upper-Tail Non-Monotonicity in `n2` (`v'(b) < 0`)
+
+GPV (2000) IPV rationalizability requires the inverse bid function $v(b) = b + \frac{G(b)}{(I-1)g(b)}$ to be strictly increasing. An automated monotonicity check across the full `[q05, q95]` trimmed bid grid (`tests/test_parity.py::test_inverse_bid_monotonicity_diagnostic`, Panel B above) shows:
+- **`n3` (`b` in `[$36.42, $146.00]`):** **0** decreasing steps across all 63 grid intervals (strictly increasing).
+- **`n2` (`b` in `[$50.55, $141.66]`):** **8 consecutive decreasing steps** in the sparse upper tail (`b` from `$115.63` to `$127.20`), where $\hat{v}(b)$ falls by `$70.04` from `$568.23` down to `$498.20` before rising again. This finite-sample failure arises from noisy denominator density estimates $\hat{g}(b)$ in the sparse right tail of 2-bidder auctions (only a handful of bids lie above `$115`). Panel B plots the **entire** bid grid with the violation shaded rather than cropping it out.
+
+### Disclosure 2: Sensitivity of Myerson Reserve Counterfactual to Right-Truncation Cutoff & Grid Resolution
+
+By default (`v_grid_hi = 0`), the binary evaluates $\hat{f}(v)$ and $R(r)$ on $[0, \hat{q}_{0.92}(\hat{v})]$ and rescales by raw mass `f_cdf_mass` (`0.9077` for `n2`, `0.9153` for `n3`), excluding `9.23%` (`n2`) and `8.47%` (`n3`) of upper-tail density mass. Because trimmed GPV pseudo-values have extreme sparse-tail outliers (`max = $3,457.07` in `n2`, `$4,097.58` in `n3`), the table below reports sensitivity across `q92`, `q95`, `q98`, and `q100` (full trimmed support) at both `M = 64` and `M = 256` directly from `dist/gpv_arm64`:
+
+| Stratum | Grid ($M$) | Support Cutoff | $\bar{v}_{\text{grid}}$ ($/unit) | Step $\Delta v$ ($/unit) | Raw Mass $\hat{F}_{\text{raw}}$ | Excl. Tail | $R(0)$ | $r^*$ | $R(r^*)$ | Gain ($\Delta\$$, $\Delta\%$) |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`n2`** | 64 | `q92` (default) | $527.65 | $8.38 | 0.9077 | 9.23% | $86.64 | $83.75 | $92.29 | +$5.66 (+6.53%) |
+| **`n2`** | 64 | `q95` | $649.27 | $10.31 | 0.9460 | 5.40% | $90.87 | $82.45 | $96.62 | +$5.74 (+6.32%) |
+| **`n2`** | 64 | `q98` | $1,499.40 | $23.80 | 0.9756 | 2.44% | $95.31 | $95.20 | $101.19 | +$5.89 (+6.18%) |
+| **`n2`** | 64 | `q100` (full trimmed) | $3,457.07 | $54.87 | 0.9965 | 0.35% | $100.49 | $438.99 | $108.46 | +$7.97 (+7.93%) |
+| **`n2`** | 256 | `q92` | $527.65 | $2.07 | 0.9078 | 9.22% | $86.60 | $84.84 | $92.25 | +$5.65 (+6.52%) |
+| **`n2`** | 256 | `q95` | $649.27 | $2.55 | 0.9461 | 5.39% | $90.81 | $86.57 | $96.64 | +$5.83 (+6.42%) |
+| **`n2`** | 256 | `q98` | $1,499.40 | $5.88 | 0.9762 | 2.38% | $94.99 | $88.20 | $100.97 | +$5.97 (+6.29%) |
+| **`n2`** | 256 | `q100` (full trimmed) | $3,457.07 | $13.56 | 0.9957 | 0.43% | $98.86 | $474.50 | $111.77 | +$12.91 (+13.06%) |
+| **`n3`** | 64 | `q92` (default) | $364.49 | $5.79 | 0.9153 | 8.47% | $89.21 | $63.64 | $89.65 | +$0.44 (+0.50%) |
+| **`n3`** | 64 | `q95` | $585.77 | $9.30 | 0.9476 | 5.24% | $94.51 | $65.09 | $94.77 | +$0.26 (+0.27%) |
+| **`n3`** | 64 | `q98` | $1,519.06 | $24.11 | 0.9769 | 2.31% | $103.24 | $0.00 | $103.24 | +$0.00 (+0.00%) |
+| **`n3`** | 64 | `q100` (full trimmed) | $4,097.58 | $65.04 | 1.0616 | -6.16% | $114.40 | $3,772.37 | $165.44 | +$51.05 (+44.62%) |
+| **`n3`** | 256 | `q92` | $364.49 | $1.43 | 0.9154 | 8.46% | $89.14 | $62.89 | $89.72 | +$0.57 (+0.64%) |
+| **`n3`** | 256 | `q95` | $585.77 | $2.30 | 0.9477 | 5.23% | $94.35 | $64.32 | $94.93 | +$0.58 (+0.62%) |
+| **`n3`** | 256 | `q98` | $1,519.06 | $5.96 | 0.9774 | 2.26% | $102.29 | $65.53 | $102.77 | +$0.49 (+0.48%) |
+| **`n3`** | 256 | `q100` (full trimmed) | $4,097.58 | $16.07 | 0.9981 | 0.19% | $112.54 | $1,173.03 | $161.92 | +$49.38 (+43.87%) |
+
+Two practical takeaways emerge: (1) across interior truncations `q92`–`q98` with a fine grid (`M=256`), the interior optimal reserve is stable (`$84.84–$88.20` for `n2` with `+6.29%–6.52%` gain; `$62.89–$65.53` for `n3` with `+0.48%–0.64%` gain), while $R(0)$ rises substantially as upper-tail valuation mass enters; (2) on the full trimmed support (`q100`), isolated extreme pseudo-values create a spurious upper-tail mode (`r* = $474.50` for `n2`, `$1,173.03` for `n3`, and coarse trapezoidal quadrature at `M=64` overshoots unit mass to `1.0616` when $\Delta v > h_f$).
 
 ---
 
@@ -41,67 +74,75 @@ Moving from 2-bidder (`n2`) to 3-bidder (`n3`) USFS auctions reduces average bid
 
 1. **Stage 1 (Bid Distribution & Inverse Bid Function):**
    - Empirical bid CDF $\hat{G}(b) = \frac{1}{N}\sum_{k=1}^N \mathbf{1}(b_k \le b)$ and kernel PDF $\hat{g}(b) = \frac{1}{N h_G}\sum_{k=1}^N K\!\left(\frac{b - b_k}{h_G}\right)$ supporting **Triweight** ($K(u)=\frac{35}{32}(1-u^2)^3\mathbf{1}(|u|\le 1)$), **Epanechnikov** ($K(u)=\frac{3}{4}(1-u^2)\mathbf{1}(|u|\le 1)$), and **Gaussian** ($K(u)=\frac{1}{\sqrt{2\pi}}e^{-u^2/2}$).
-   - Silverman/GPV rule-of-thumb bandwidth $h = c_K \min(\hat{\sigma}, \text{IQR}/1.3489795)\,N^{-1/5}$ (with explicit header overrides) and boundary trimming $b \in [b_{\min} + \rho h_G, b_{\max} - \rho h_G]$.
-   - Exact GPV (2000) pseudo-private values $\hat{v}_i = b_i + \frac{\hat{G}(b_i)}{(I-1)\hat{g}(b_i)}$ and bid shading $(\hat{v}_i - b_i)/\hat{v}_i$.
-2. **Stage 2 (Valuation Density & Myerson Reserve Counterfactual):**
-   - Second-stage KDE $\hat{f}(v)$ on trimmed pseudo-values with cumulative trapezoidal CDF $\hat{F}(v)$ and exact Myerson expected seller revenue $R(r) = I r \hat{F}(r)^{I-1}(1-\hat{F}(r)) + \int_r^{\bar{v}} I(I-1) v \hat{F}(v)^{I-2}(1-\hat{F}(v)) \hat{f}(v)\,dv$.
+   - Robust, kernel-adjusted rule-of-thumb bandwidth $h = c_K \min(\hat{\sigma}, \text{IQR}/1.3489795)\,N^{-1/5}$ (a Silverman-style robust scale with kernel constants $c_K$, distinct from GPV's Monte Carlo specification, with explicit header overrides) and boundary trimming $b \in [b_{\min} + \rho h_G, b_{\max} - \rho h_G]$.
+   - GPV (2000) pseudo-private values $\hat{v}_i = b_i + \frac{\hat{G}(b_i)}{(I-1)\hat{g}(b_i)}$ and bid shading $(\hat{v}_i - b_i)/\hat{v}_i$.
+2. **Stage 2 (Valuation Density & Right-Truncated Discretized Myerson Counterfactual):**
+   - Second-stage KDE $\hat{f}(v)$ on trimmed pseudo-values over $[v_{\text{lo}}, v_{\text{hi}}]$ (default $[0, \hat{q}_{0.92}(\hat{v})]$) with cumulative trapezoidal CDF $\tilde{F}(v) = \hat{F}_{\text{raw}}(v) / \hat{F}_{\text{raw}}(v_{\text{hi}})$ and discretized expected seller revenue (assuming seller's own valuation $v_0 = 0$):
+     $$R(r) = I r \tilde{F}(r)^{I-1}(1-\tilde{F}(r)) + \int_r^{v_{\text{hi}}} I(I-1) v \tilde{F}(v)^{I-2}(1-\tilde{F}(v)) \tilde{f}(v)\,dv.$$
+   - Note: `rev_no_reserve` (`rev_grid[0]`) is expected seller revenue with no binding reserve on the truncated support $[v_{\text{lo}}, v_{\text{hi}}]$ (under $\tilde{F}(v_{\text{lo}})=0$, $R(v_{\text{lo}})$ equals the truncated-support no-reserve revenue when $v_{\text{lo}} = 0$, and equals the lower-endpoint reserve revenue if a positive `v_grid_lo` override is supplied).
 3. **High-Throughput Auction-Clustered Bootstrap:**
    - Precomputes per-auction contribution matrices $A_G, A_g$ once, then resamples $L$ whole auctions with replacement via deterministic 64-bit `SplitMix64` across $B \in [2, 100\,000]$ replications.
-   - Stage 1 aggregates active auctions ($w_l > 0$) using 4×-unrolled 8-wide FP64 NEON `fmla.2d` AXPY; Stage 2 evaluates $\hat{f}^{(r)}(v_m)$ via an 8-wide register-tiled FP64 NEON loop holding 4 coordinate vectors (`v20..v23`) and 4 accumulators (`v16..v19`) in registers with zero accumulator memory traffic.
-   - Computes both **pointwise 95% percentile bands** (in-place iterative $O(B\log B)$ Heapsort, zero recursion) and **uniform 95% studentized sup-$t$ bands** (vectorized 2-wide NEON `fsub.2d` / `fabs.2d` / `fmax.2d`) for $\hat{v}(b)$, $\hat{f}(v)$, mean shading, and mean markup in a single native pass.
+   - Stage 1 aggregates active auctions ($w_l > 0$) using 4×-unrolled 8-wide FP64 NEON `fmla.2d` AXPY; Stage 2 evaluates $\hat{f}^{(r)}(v_m)$ via an 8-wide register-tiled FP64 NEON loop holding 4 coordinate vectors (`v20..v23`) and 4 accumulators (`v16..v19`) in registers.
+   - Computes **pointwise 95% percentile bands** (in-place iterative $O(B\log B)$ Heapsort, zero recursion) and **uniform 95% studentized sup-$t$ bands** (vectorized 2-wide NEON `fsub.2d` / `fabs.2d` / `fmax.2d`) for the functional curves $\hat{v}(b)$ and $\hat{f}(v)$, plus **95% percentile intervals** for scalar mean shading and mean markup.
 
 ### Binary & Mach-O Properties (`dist/gpv_arm64`)
 
-- **Size:** **16,630 bytes** (`9,200` B `__text` = `2,300` AArch64 instructions, `615` B `__const` rodata, inline SHA-256 ad-hoc `LC_CODE_SIGNATURE`) — fits inside a single 16 KiB Apple Silicon VM page (`<= 65,536` B budget).
+- **Size:** **16,630 bytes** total signed Mach-O file (`9,392` B `__text` = `2,348` AArch64 instructions, `615` B `__const` rodata, inline SHA-256 ad-hoc `LC_CODE_SIGNATURE`). The `__TEXT` code+rodata payload (`10,007` B) fits inside a single 16 KiB Apple Silicon VM page, and the total signed executable (`16,630` B) is well within the `65,536` B budget.
 - **NEON & Syscalls:** **168** genuine 128-bit FP64 NEON `.2d` instructions and **35** direct XNU `svc #0x80` kernel traps (`open`, `lseek`, `mmap`, `write`, `close`, `exit`).
 - **Dynamic Linking Qualification:** The Mach-O header includes `LC_LOAD_DYLIB /usr/lib/libSystem.B.dylib` strictly because macOS `dyld` requires it for main executables on modern Darwin kernels; `nm -u dist/gpv_arm64` exits 0 with **empty output** (zero symbols imported, zero `libc`/`libm` functions called, zero `__stubs`).
-- **Measured Transcendental ULP Bounds (Zero `libm`):**
-  - `N^(-1/5)` (exponent seed + 12 Newton-Raphson iterations): **≤ 1 ULP** across integer $N \in [2, 1\,000\,000]$.
-  - 2-wide NEON `exp(z)` for Gaussian kernel (Cody–Waite split $\ln 2$ range reduction + degree-13 Horner polynomial + `shl.2d #52` IEEE-754 exponent scaling): **≤ 1 ULP** (max relative error `2.208e-16`) across 100,000 samples in $z \in [-708.0, 0.0]$; $z < -708.0$ masked to exact `0.0`.
+- **Measured Transcendental ULP Bounds (Zero `libm`, Direct Binary + Exhaustive Verification):**
+  - `N^(-1/5)` (exponent seed + 12 residual Newton-Raphson `fmadd` iterations): **≤ 2 ULP** across **all 999,999 integers** $N \in [2, 1\,000\,000]$ (worst-case `N = 2,213`; `0 ULP` at `N = 81`) via fused-FMA exhaustive scan, and **≤ 2 ULP** measured directly on `dist/gpv_arm64` `h_G` vs `gpv_c` (`libm pow`) across `N ∈ {8, 81, 214, 324, 1586, 1708, 2213, 4096}`.
+  - 2-wide NEON `exp(z)` for Gaussian kernel (Cody–Waite split $\ln 2$ range reduction + degree-13 Horner polynomial + `shl.2d #52` IEEE-754 exponent scaling): **≤ 1 ULP** (`max_rel = 2.21e-16`) across 200,001 fused-FMA samples in $z \in [-708.0, 0.0]$; **≤ 2 ULP** (`max_rel = 2.62e-16`) measured directly on `dist/gpv_arm64` Stage-2 Gaussian `f_grid` across `2,028` grid points in $z \in [-708.0, 0.0]$; $z < -708.0$ verified masked to exact `0.0` in `tests/test_parity.py`.
 
 ### Exact Disassembly Proof (`otool -tvj dist/gpv_arm64`)
 
 | Address | Machine Word | Assembly | Kernel Role |
 |---|---|---|---|
-| `0x100002e74` | `6e7ee404` | `fcmge.2d v4, v0, v30` | Branchless `1 - u^2 >= 0` support mask (lanes 0–1) |
-| `0x100002e84` | `4e241c00` | `and.16b v0, v0, v4` | Zero outside compact support `[-1, 1]` |
-| `0x100002e94` | `6e60dc04` | `fmul.2d v4, v0, v0` | Triweight `(1 - u^2)^2` (4-way unrolled `v0..v3`) |
-| `0x100002ea4` | `6e60dc80` | `fmul.2d v0, v4, v0` | Triweight `(1 - u^2)^3` |
-| `0x100002eb4` | `4e7ccc10` | `fmla.2d v16, v0, v28` | Register-tiled FMA into `v16..v19` accumulators |
-| `0x100003048` | `4e7ff422` | `fmax.2d v2, v1, v31` | NaN-propagating clamp `z_safe = max(z, -708.0)` |
-| `0x100003054` | `4e618863` | `frintn.2d v3, v3` | Cody–Waite integer multiple $k = \text{rint}(z / \ln 2)$ |
-| `0x10000305c` | `4ee4cc62` | `fmls.2d v2, v3, v4` | Exact range reduction $r = (z - k\ln 2_{\text{hi}}) - k\ln 2_{\text{lo}}$ |
-| `0x100003070` | `4e62cc04` | `fmla.2d v4, v0, v2` | Degree-13 Horner polynomial step (`<= 1 ULP`) |
-| `0x100003330` | `4e70cc80` | `fmla.2d v0, v4, v16` | Weighted bootstrap AXPY accumulation |
+| `0x100002f3c` | `6e7ee404` | `fcmge.2d v4, v0, v30` | Branchless `1 - u^2 >= 0` support mask (lanes 0–1) |
+| `0x100002f4c` | `4e241c00` | `and.16b v0, v0, v4` | Zero outside compact support `[-1, 1]` |
+| `0x100002f5c` | `6e60dc04` | `fmul.2d v4, v0, v0` | Triweight `(1 - u^2)^2` (4-way unrolled `v0..v3`) |
+| `0x100002f6c` | `6e60dc80` | `fmul.2d v0, v4, v0` | Triweight `(1 - u^2)^3` |
+| `0x100002f7c` | `4e7ccc10` | `fmla.2d v16, v0, v28` | Register-tiled FMA into `v16..v19` accumulators |
+| `0x100003110` | `4e7ff422` | `fmax.2d v2, v1, v31` | NaN-propagating clamp `z_safe = max(z, -708.0)` |
+| `0x10000311c` | `4e618863` | `frintn.2d v3, v3` | Cody–Waite integer multiple $k = \text{rint}(z / \ln 2)$ |
+| `0x100003124` | `4ee4cc62` | `fmls.2d v2, v3, v4` | Exact range reduction $r = (z - k\ln 2_{\text{hi}}) - k\ln 2_{\text{lo}}$ |
+| `0x100003138` | `4e62cc04` | `fmla.2d v4, v0, v2` | Degree-13 Horner polynomial step (`<= 1 ULP` isolated) |
+| `0x1000033c0` | `4e70cc80` | `fmla.2d v0, v4, v16` | Weighted bootstrap AXPY accumulation |
 
 ---
 
 ## Verified Parity & Matched-Workload Benchmarks
 
-- **Host:** Apple M4 (`arm64`, 10-core, `Apple clang version 21.0.0`, Python `3.9.6`, NumPy `1.26.4`, single-threaded BLAS pinned via `VECLIB_MAXIMUM_THREADS=1`).
-- **Timer Boundary:** Identical compute-only `CNTVCT_EL0` hardware counter (`CNTFRQ_EL0 = 24,000,000 Hz`, ~**41.67 ns** tick resolution, serialized with `ISB`) across `dist/gpv_arm64`, `build/gpv_c_simd` (`-O3 -mcpu=native -fno-fast-math` with `<arm_neon.h>`), and `build/gpv_c` (`-O3 -mcpu=native -fno-fast-math`). File I/O, input validation, and memory allocation (`SYS_mmap` / `malloc`) occur strictly **outside** the timer.
-- **Methodology:** 1 warmup + 7 interleaved trials (5 for `B = 10,000`) with rotated engine order per trial; medians reported below. Parity class is computed dynamically from actual max relative error against the independent Python/SciPy oracle (`Class A`: deterministic `< 1e-12`; `Class C`: seeded bootstrap `< 1e-10`).
+- **Host:** Apple M5 (`arm64`, 10-core, `Apple clang version 21.0.0`, Python `3.11.15`, NumPy `2.4.2`, single-threaded BLAS pinned via `VECLIB_MAXIMUM_THREADS=1`).
+- **Timer Boundary & Live `CNTFRQ_EL0`:** Identical compute-only `ISB` + `CNTVCT_EL0` timing boundary across `dist/gpv_arm64`, `build/gpv_c_simd` (`-O3 -mcpu=native -fno-fast-math` with `<arm_neon.h>` **and the identical vectorized 2-wide Cody–Waite polynomial `exp_neon_2d`** for apples-to-apples Gaussian comparison), and `build/gpv_c` (`-O3 -mcpu=native -fno-fast-math` with `libm exp()`). File I/O, input validation, and memory allocation (`SYS_mmap` / `malloc`) occur strictly **outside** the timer. Each binary reads its own live `CNTFRQ_EL0` for tick-to-ms conversion: macOS XNU exposes `24,000,000 Hz` (`41.67 ns`/tick) to `dist/gpv_arm64` (`LC_BUILD_VERSION 14.0` for broad macOS 14+ compatibility) and native `1,000,000,000 Hz` (`1.0 ns`/tick) to the Clang binaries (host SDK `27.3`); both frequencies are logged in `data/benchmark_results.json`.
+- **Methodology & True Relative Error:** 1 warmup + 7 interleaved trials (5 for `B = 10,000`) with rotated engine order per trial; medians reported below. **True Max Rel Err** is $\max_{|b|>10^{-12}} |a-b|/|b|$ (no `max(1, |b|)` floor), reported alongside **Density/SE Rel Err** (on small densities/SEs `g_bid, g_grid, f_grid, F_grid, v_se, f_se`) and **Max Abs Err**. Parity classes are computed dynamically (`Class A`: `B=0` true rel `< 1e-12`; `Class C`: seeded bootstrap density/SE rel `< 1e-11`, abs `< 1e-10`, overall rel `< 1e-8`; `benchmark.py` aborts on any `FAIL` or non-finite value).
 
-| Workload (USFS, $M=64$) | Raw ARM64 NEON (`dist/gpv_arm64`) | Clang NEON-C (`gpv_c_simd`) | Clang Scalar-C (`gpv_c`) | Python NumPy/SciPy | ARM64 vs NEON-C | ARM64 vs Scalar-C | ARM64 vs Python | Max Rel Err vs Oracle | Parity Class |
+| Workload (USFS, $M=64$) | Raw ARM64 NEON (`dist/gpv_arm64`) | Clang NEON-C (`gpv_c_simd`, SIMD `exp`) | Clang Scalar-C (`gpv_c`, `libm exp`) | Python NumPy/SciPy | ARM64 vs NEON-C | ARM64 vs Scalar-C | ARM64 vs Python | True Max Rel Err (Density/SE; Abs) | Parity Class |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| `n3` Triweight, `B=0` | **0.10 ms** | 0.10 ms | 0.16 ms | 0.88 ms | 1.03× | 1.60× | 8.7× | `1.21e-13` | **A** |
-| `n2` Triweight, `B=0` | **0.05 ms** | 0.05 ms | 0.08 ms | 0.59 ms | 1.03× | 1.50× | 11.3× | `1.99e-14` | **A** |
-| `n3` Epanechnikov, `B=0` | 0.09 ms | **0.09 ms** | 0.15 ms | 0.78 ms | 0.92× | 1.61× | 8.3× | `1.66e-14` | **A** |
-| `n3` Gaussian, `B=0` | **0.23 ms** | 0.40 ms | 0.34 ms | 1.28 ms | **1.69×** | **1.43×** | 5.5× | `4.74e-15` | **A** |
-| `n3` Triweight, `B=5,000` | 92.64 ms (54.0k/s) | **87.88 ms (56.9k/s)** | 101.26 ms (49.4k/s) | 460.73 ms (10.9k/s) | 0.95× | 1.09× | 5.0× | `6.05e-13` | **C** |
-| `n2` Triweight, `B=5,000` | 73.60 ms (67.9k/s) | **70.15 ms (71.3k/s)** | 77.97 ms (64.1k/s) | 406.94 ms (12.3k/s) | 0.95× | 1.06× | 5.5× | `4.32e-12` | **C** |
-| `n3` Epanechnikov, `B=5,000` | 89.26 ms (56.0k/s) | **85.02 ms (58.8k/s)** | 97.98 ms (51.0k/s) | 435.18 ms (11.5k/s) | 0.95× | 1.10× | 4.9× | `2.98e-13` | **C** |
-| `n3` Gaussian, `B=5,000` | **172.50 ms (29.0k/s)** | 236.88 ms (21.1k/s) | 227.94 ms (21.9k/s) | 642.30 ms (7.8k/s) | **1.37×** | **1.32×** | 3.7× | `4.24e-12` | **C** |
-| `n3` Triweight, `B=10,000` | 190.42 ms (52.5k/s) | **182.94 ms (54.7k/s)** | 208.80 ms (47.9k/s) | 918.76 ms (10.9k/s) | 0.96× | 1.10× | 4.8× | `5.44e-13` | **C** |
+| `n3` Triweight, `B=0` | **0.09 ms** | 0.11 ms | 0.16 ms | 0.77 ms | 1.12× | 1.73× | 8.1× | `3.70e-14` (`2.71e-14`; `1.50e-11`) | **A** |
+| `n2` Triweight, `B=0` | **0.05 ms** | 0.05 ms | 0.08 ms | 0.54 ms | 1.06× | 1.54× | 10.6× | `3.30e-14` (`3.30e-14`; `1.86e-11`) | **A** |
+| `n3` Epanechnikov, `B=0` | 0.09 ms | **0.09 ms** | 0.15 ms | 0.69 ms | 1.00× | 1.72× | 7.8× | `2.23e-14` (`2.23e-14`; `1.64e-11`) | **A** |
+| `n3` Gaussian, `B=0` | 0.23 ms | **0.20 ms** | 0.28 ms | 1.13 ms | 0.89× | 1.26× | 5.0× | `9.76e-15` (`9.76e-15`; `1.46e-11`) | **A** |
+| `n3` Triweight, `B=5,000` | 85.31 ms (58.6k/s) | **80.29 ms (62.3k/s)** | 92.05 ms (54.3k/s) | 342.04 ms (14.6k/s) | 0.94× | 1.08× | 4.0× | `6.05e-13` (`2.71e-14`; `1.50e-11`) | **C** |
+| `n2` Triweight, `B=5,000` | 68.70 ms (72.8k/s) | **64.32 ms (77.7k/s)** | 71.86 ms (69.6k/s) | 293.88 ms (17.0k/s) | 0.94× | 1.05× | 4.3× | `8.39e-10`\* (`3.30e-14`; `1.86e-11`) | **C** |
+| `n3` Epanechnikov, `B=5,000` | 83.19 ms (60.1k/s) | **78.31 ms (63.8k/s)** | 90.42 ms (55.3k/s) | 330.98 ms (15.1k/s) | 0.94× | 1.09× | 4.0× | `1.14e-11` (`2.23e-14`; `1.64e-11`) | **C** |
+| `n3` Gaussian, `B=5,000` | 177.57 ms (28.2k/s) | **163.31 ms (30.6k/s)** | 222.04 ms (22.5k/s) | 532.31 ms (9.4k/s) | 0.92× | 1.25× | 3.0× | `4.24e-12` (`1.26e-14`; `1.46e-11`) | **C** |
+| `n3` Triweight, `B=10,000` | 189.61 ms (52.7k/s) | **173.14 ms (57.8k/s)** | 215.09 ms (46.5k/s) | 744.55 ms (13.4k/s) | 0.91× | 1.13× | 3.9× | `5.44e-13` (`2.71e-14`; `1.50e-11`) | **C** |
+
+\*On `n2` Triweight `B=5,000`, `v_unif_lo = v_hat - c_{0.95} * se` crosses zero at grid index 47 (`554.197 - 554.192 = +0.00515`), amplifying a `4.32e-12` FP64 rounding difference into `8.39e-10` true relative error (identical `8.37e-10` in both Clang C binaries); true relative error on all densities and SEs is `3.30e-14`.
 
 ---
 
 ## Scope, Limitations & Where We Lose
 
-- **Where Clang NEON-C beats raw ARM64 (~4–5% on Triweight & Epanechnikov bootstrap):** On compact-support polynomial kernels (`B = 5,000` / `10,000`), Apple Clang 21's `-O3 -mcpu=native` NEON-intrinsics binary (`gpv_c_simd`) finishes in `87.88 ms` vs `92.64 ms` (`0.95×`) on `n3` Triweight. While both implementations run the same 4×-unrolled AXPY and 8-wide register-tiled KDE, Clang's backend performs tighter instruction scheduling across the 132 post-bootstrap `B`-element Heapsorts, fuses scalar pointer indexing in the active-bid compaction pass, and eliminates subroutine call overhead on the 4-array auction accumulation loop.
-- **Where raw ARM64 NEON wins decisively (1.37×–1.69× on Gaussian):** Because `dist/gpv_arm64` inlines a vectorized 2-wide FP64 Cody–Waite + degree-13 Horner `exp(z)` directly in NEON registers (`<= 1 ULP`), it beats both Clang NEON-C (`1.37×`) and Clang Scalar-C (`1.32×`) at `B = 5,000` (`1.69×` at `B = 0`), where Clang falls back to scalar `libm` `exp()` calls.
-- **Econometric Assumptions & Scope:** Implements symmetric Independent Private Values (IPV) with risk-neutral bidders and non-binding reserve prices within each homogeneous bidder-count stratum (`I` fixed). It does not estimate risk aversion (Lu & Perrigne 2008), affiliated/common values (Haile, Hong & Shum 2003), or endogenous entry; observed lot heterogeneity is assumed already homogenised (as in CRAN `qdfauction`'s `timber` object).
-- **Fixed-Bandwidth Bootstrap & Tail Variance:** Bootstrap replications hold $(h_G, h_f)$ and the trimming window $[b_{\min}+\rho h_G, b_{\max}-\rho h_G]$ fixed at full-sample values (so the auction-contribution matrices $A_G, A_g$ are invariant across draws). In the sparse upper tail of right-skewed timber bids ($b > \$120$), small $\hat{g}(b)$ naturally widens the GPV inverse-bid confidence bands; boundary-corrected kernels (Hickman & Hubbard 2015) or quantile-based estimators (Marmer & Shneyerov 2012) are outside this kernel's scope.
+- **Where Clang NEON-C beats raw ARM64 (~6–11% across bootstrap workloads & Gaussian `B=0`):** Once `gpv_c_simd.c` uses the same vectorized 2-wide Cody–Waite polynomial `exp_neon_2d`, Apple Clang 21 (`-O3 -mcpu=native`) beats hand-emitted `dist/gpv_arm64` on all five `B >= 5,000` bootstrap benchmarks (`0.91×–0.94×`) and on Gaussian `B=0` (`0.89×`), while tying Epanechnikov `B=0` (`1.00×`) and trailing slightly on Triweight `B=0` (`1.06×–1.12×`). We did not run hardware performance-counter profiling (`xctrace`/PMU) to isolate instruction-scheduling vs register-allocation contributions. Against Clang Scalar-C (`-O3 -mcpu=native` with `libm exp`), raw ARM64 wins across all 9 workloads (`1.05×–1.73×`, including `1.25×` on Gaussian `B=5,000`), and against single-threaded Python NumPy/SciPy by `3.0×–10.6×`.
+- **Econometric Assumptions & Scope:** Implements symmetric Independent Private Values (IPV) with risk-neutral bidders, non-negative bids (`bids >= 0` enforced), seller's own valuation $v_0 = 0$, and non-binding reserve prices within each homogeneous bidder-count stratum (`I` fixed). It does not estimate risk aversion (Lu & Perrigne 2008), affiliated/common values (Haile, Hong & Shum 2003), or endogenous entry; observed lot heterogeneity is assumed already homogenised (as in CRAN `qdfauction`'s `timber` object).
+- **Bootstrap Inference Caveats:**
+  - Bootstrap replications hold $(h_G, h_f)$ and the trimming window $[b_{\min}+\rho h_G, b_{\max}-\rho h_G]$ fixed at full-sample values (so the auction-contribution matrices $A_G, A_g$ are invariant across draws).
+  - **Uniform vs Percentile:** Studentized uniform 95% sup-$t$ bands are computed for $\hat{v}(b)$ and $\hat{f}(v)$ only; scalar summaries (`mean_shading`, `mean_markup`, and Myerson counterfactuals) use 95% percentile intervals.
+  - **Smoothing Bias:** Nonparametric KDE bootstrap bands quantify sampling variance around the smoothed estimator and do **not** establish nominal frequentist coverage in the presence of finite-sample KDE smoothing bias (undersmoothing or explicit bias correction is outside this kernel's scope).
+  - **Sparse-Draw Fallback:** If a bootstrap draw produces $\hat{g}^{(r)} \le 10^{-15}$ at a grid point or zero active trimmed bids, the engine substitutes the full-sample point estimate to avoid division by zero (which could attenuate extreme-tail variance on tiny samples; on USFS `n2` and `n3` at `B=5,000`, `0 / 320,000` grid cells and `0 / 5,000` draws triggered fallback).
+- **Safety & Input Bounds:** All three binaries reject negative bids, negative grid lower bounds, non-finite inputs, `N > 10,000` (unconditional Stage-1 $O(N^2)$ work cap even at `B=0`), and any non-finite or infinite integrated density mass / Myerson revenue (`rc=7`).
 - **Platform:** `dist/gpv_arm64` is a macOS Apple Silicon (AArch64 Darwin) Mach-O binary using XNU `svc #0x80` syscalls; Linux/Windows users can compile `baselines/c/gpv_c.c` or run `baselines/gpv_oracle.py`.
 
 ---
@@ -112,13 +153,13 @@ Moving from 2-bidder (`n2`) to 3-bidder (`n3`) USFS auctions reduces average bid
 ./scripts/verify.sh
 ```
 
-`scripts/verify.sh` runs all 6 local CI gates (zero GitHub-hosted minutes):
+`scripts/verify.sh` is 100% self-contained (zero private host paths, zero GitHub-hosted minutes) and runs all 6 local CI gates:
 1. Read-only SHA-256 verification of `data/manifest.json` (`scripts/fetch_usfs_timber.py --verify-only`)
 2. Clean rebuild of `dist/gpv_arm64` + `codesign -vvv` + `nm -u` (0 undefined symbols, `<= 65,536` B)
 3. Compilation of matched Scalar-C (`build/gpv_c`) and NEON-intrinsics C (`build/gpv_c_simd`) with `-Wall -Wextra -Werror`
-4. Binary hygiene, full `otool -tvj` reg-31 & NaN-unsafe opcode scan, zero workflows, zero leak check (`tests/test_binary_hygiene.py`)
-5. Exact FP64 parity across `n2`/`n3`, all 3 kernels, seeded bootstrap, odd grid tails, and malformed/NaN/Inf/truncated/degenerate safety tests (`tests/test_parity.py`)
-6. Local-CI guard and artifact integrity checks (`data/benchmark_results.json`, `assets/gpv_benchmark.png`, `assets/header.jpg`)
+4. Binary hygiene, full instruction-by-instruction `otool -tvj` reg-31/SP/stub/NaN-opcode audit, zero workflows, and relative-path zero-leak check across code/JSON/CSV files (`tests/test_binary_hygiene.py`)
+5. Exact FP64 parity (true relative + density/SE + absolute error) across `n2`/`n3`, all 3 kernels, seeded bootstrap, odd `M=37` across all 3 binaries, automated monotonicity diagnostic, direct binary ULP bounds, and adversarial safety tests (`tests/test_parity.py`)
+6. Zero workflows and end-to-end live-binary / `data/benchmark_results.json` / `README.md` / PNG+JPG artifact consistency verification
 
 To re-run the full interleaved benchmark and regenerate `assets/gpv_benchmark.png`:
 

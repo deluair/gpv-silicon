@@ -182,14 +182,15 @@ int main(int argc, char **argv) {
     for (int k = 0; k < 7; ++k) {
         if (!isfinite(d_hdr[k])) { free(raw_in); return 3; }
     }
-    if (rho < 0.0 || h_G_ovr < 0.0 || h_f_ovr < 0.0 || b_grid_hi < 0.0 || v_grid_hi < 0.0) { free(raw_in); return 3; }
+    if (rho < 0.0 || h_G_ovr < 0.0 || h_f_ovr < 0.0 || b_grid_lo < 0.0 || b_grid_hi < 0.0 || v_grid_lo < 0.0 || v_grid_hi < 0.0) { free(raw_in); return 3; }
     if (b_grid_hi > 0.0 && b_grid_hi <= b_grid_lo) { free(raw_in); return 3; }
     if (v_grid_hi > 0.0 && v_grid_hi <= v_grid_lo) { free(raw_in); return 3; }
 
     const double *bids = (const double *)(raw_in + IN_HDR_BYTES);
     for (uint64_t j = 0; j < N; ++j) {
-        if (!isfinite(bids[j])) { free(raw_in); return 3; }
+        if (!isfinite(bids[j]) || bids[j] < 0.0) { free(raw_in); return 3; }
     }
+    if (N > 10000ULL) { free(raw_in); return 6; }
     if (B >= 2 && (L * N > 100000000ULL || M * B > 100000000ULL)) { free(raw_in); return 6; }
 
     /* Allocations OUTSIDE compute timer */
@@ -285,6 +286,7 @@ int main(int argc, char **argv) {
             if (g_bid[j] <= 1e-15) return 7;
             double diff = G_bid[j] * inv_Im1 / g_bid[j];
             double vj = bj + diff;
+            if (!isfinite(vj)) return 7;
             v_bid[j] = vj;
             trim_flag[j] = 1.0;
             trim_auc[N_trim] = j / I;
@@ -315,6 +317,7 @@ int main(int argc, char **argv) {
     }
     if (b_grid_hi <= b_grid_lo) return 7;
     double db = (b_grid_hi - b_grid_lo) / (double)(M - 1);
+    if (!isfinite(db)) return 7;
     for (uint64_t m = 0; m < M; ++m) b_grid[m] = b_grid_lo + (double)m * db;
 
     kde_eval_scalar(b_grid, M, bids, N, NULL, g_grid, G_grid, kid, inv_h_G, inv_h_G / (double)N, 1.0 / (double)N);
@@ -322,13 +325,14 @@ int main(int argc, char **argv) {
         if (g_grid[m] <= 1e-15) return 7;
         double diff = G_grid[m] * inv_Im1 / g_grid[m];
         v_grid_b[m] = b_grid[m] + diff;
+        if (!isfinite(v_grid_b[m])) return 7;
         shade_grid[m] = (v_grid_b[m] > 1e-15) ? (diff / v_grid_b[m]) : 0.0;
     }
 
     /* Stage 2 */
     double h_f = silverman_bw(trim_v, N_trim, kid, sort_tmp);
     if (h_f_ovr > 0.0) h_f = h_f_ovr;
-    if (h_f <= 1e-15) return 7;
+    if (!isfinite(h_f) || h_f <= 1e-15) return 7;
     double inv_h_f = 1.0 / h_f;
     if (v_grid_hi <= 0.0) {
         v_grid_lo = 0.0;
@@ -336,6 +340,7 @@ int main(int argc, char **argv) {
     }
     if (v_grid_hi <= v_grid_lo) return 7;
     double dv = (v_grid_hi - v_grid_lo) / (double)(M - 1);
+    if (!isfinite(dv)) return 7;
     for (uint64_t m = 0; m < M; ++m) val_grid[m] = v_grid_lo + (double)m * dv;
 
     kde_eval_scalar(val_grid, M, trim_v, N_trim, NULL, f_grid, NULL, kid, inv_h_f, inv_h_f / (double)N_trim, 0.0);
@@ -345,15 +350,19 @@ int main(int argc, char **argv) {
         F_grid[m] = F_grid[m - 1] + 0.5 * dv * (f_grid[m - 1] + f_grid[m]);
     }
     double f_mass = F_grid[M - 1];
-    if (f_mass <= 1e-15) return 7;
+    if (!isfinite(f_mass) || f_mass <= 1e-15) return 7;
     double inv_mass = 1.0 / f_mass;
-    for (uint64_t m = 0; m < M; ++m) F_grid[m] *= inv_mass;
+    for (uint64_t m = 0; m < M; ++m) {
+        F_grid[m] *= inv_mass;
+        if (!isfinite(F_grid[m])) return 7;
+    }
 
     for (uint64_t m = 0; m < M; ++m) {
         double f_norm = f_grid[m] * inv_mass;
         double Fpow = 1.0;
         for (uint64_t k = 0; k < I - 2; ++k) Fpow *= F_grid[m];
         integ[m] = (double)(I * (I - 1)) * val_grid[m] * Fpow * (1.0 - F_grid[m]) * f_norm;
+        if (!isfinite(integ[m])) return 7;
     }
     double tail = 0.0;
     double best_rev = 0.0;
@@ -363,6 +372,7 @@ int main(int argc, char **argv) {
         double Fpow = 1.0;
         for (uint64_t k = 0; k < I - 1; ++k) Fpow *= F_grid[m];
         double R = (double)I * val_grid[m] * Fpow * (1.0 - F_grid[m]) + tail;
+        if (!isfinite(R)) return 7;
         rev_grid[m] = R;
         if (R >= best_rev) {
             best_rev = R;

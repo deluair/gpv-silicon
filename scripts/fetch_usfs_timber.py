@@ -38,6 +38,10 @@ MANIFEST_PATH = DATA_DIR / "manifest.json"
 SOURCE_URL = "https://raw.githubusercontent.com/cran/qdfauction/master/data/timber.rda"
 SOURCE_DOC_URL = "https://raw.githubusercontent.com/cran/qdfauction/master/man/timber.Rd"
 
+# Pinned primary-source SHA-256 digests (enforced on fetch unless --update-manifest is explicitly passed)
+PINNED_RAW_RDA_SHA256 = "c2f7dff414402a61a751d0fa4365562ce849dde4d1ab1952c4753d6793d38598"
+PINNED_RAW_RDA_BYTES = 4212
+
 
 def sha256_file(path: pathlib.Path) -> str:
     h = hashlib.sha256()
@@ -205,15 +209,53 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Fetch or verify USFS Timber Auctions dataset.")
     parser.add_argument("--verify-only", action="store_true", help="Read-only SHA-256 verification against manifest.")
     parser.add_argument("--force-download", action="store_true", help="Re-download raw timber.rda from CRAN mirror.")
+    parser.add_argument(
+        "--update-manifest",
+        action="store_true",
+        help="Explicitly regenerate data/manifest.json (otherwise pinned manifest hashes are strictly enforced).",
+    )
     args = parser.parse_args()
 
     if args.verify_only:
         return verify_manifest()
 
+    # Load pinned hashes before mutating anything unless --update-manifest is requested
+    expected_raw_sha = PINNED_RAW_RDA_SHA256
+    expected_raw_bytes = PINNED_RAW_RDA_BYTES
+    if MANIFEST_PATH.exists() and not args.update_manifest:
+        existing_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        raw_meta = existing_manifest.get("files", {}).get("data/timber_raw.rda")
+        if raw_meta:
+            expected_raw_sha = raw_meta["sha256"]
+            expected_raw_bytes = int(raw_meta["bytes"])
+
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if args.force_download or not RAW_RDA.exists():
-        print(f"Downloading {SOURCE_URL} -> {RAW_RDA}")
-        urllib.request.urlretrieve(SOURCE_URL, RAW_RDA)
+        tmp_rda = DATA_DIR / "timber_raw.rda.download"
+        print(f"Downloading {SOURCE_URL} -> {tmp_rda}")
+        urllib.request.urlretrieve(SOURCE_URL, tmp_rda)
+        got_sha = sha256_file(tmp_rda)
+        got_bytes = tmp_rda.stat().st_size
+        if not args.update_manifest and (got_sha != expected_raw_sha or got_bytes != expected_raw_bytes):
+            tmp_rda.unlink(missing_ok=True)
+            print(
+                f"ERROR: downloaded timber.rda failed pinned digest check! "
+                f"got sha256={got_sha} ({got_bytes} B), expected {expected_raw_sha} ({expected_raw_bytes} B). "
+                f"Refusing to overwrite pinned dataset (pass --update-manifest only after manual provenance review).",
+                file=sys.stderr,
+            )
+            return 1
+        tmp_rda.replace(RAW_RDA)
+    elif not args.update_manifest:
+        got_sha = sha256_file(RAW_RDA)
+        got_bytes = RAW_RDA.stat().st_size
+        if got_sha != expected_raw_sha or got_bytes != expected_raw_bytes:
+            print(
+                f"ERROR: local {RAW_RDA} failed pinned digest check! "
+                f"got sha256={got_sha} ({got_bytes} B), expected {expected_raw_sha} ({expected_raw_bytes} B).",
+                file=sys.stderr,
+            )
+            return 1
 
     parsed = parse_rdx3_timber(RAW_RDA.read_bytes())
     n2_rows_n, n2_cols_n, n2_cols, n2_rows = parsed["n2"]
@@ -297,11 +339,13 @@ def main() -> int:
             },
         },
     }
-    with MANIFEST_PATH.open("w", encoding="utf-8", newline="\n") as f:
-        json.dump(manifest, f, indent=2)
-        f.write("\n")
-
-    print(f"Wrote manifest {MANIFEST_PATH}")
+    if args.update_manifest or not MANIFEST_PATH.exists():
+        with MANIFEST_PATH.open("w", encoding="utf-8", newline="\n") as f:
+            json.dump(manifest, f, indent=2)
+            f.write("\n")
+        print(f"Wrote manifest {MANIFEST_PATH}")
+    else:
+        print(f"Enforcing existing pinned manifest {MANIFEST_PATH} (pass --update-manifest to rewrite)")
     return verify_manifest()
 
 

@@ -3,8 +3,9 @@
  * Nonparametric First-Price Auction Identification + Myerson Reserve Counterfactual +
  * Auction-Clustered Bootstrap (Pointwise & Uniform Sup-t 95% Bands).
  *
- * Uses equally-blocked 4x-unrolled 8-wide FP64 NEON (`float64x2_t`) AXPY and
- * register-tiled 8-wide Stage-2 KDE + 2-wide NEON sup-t updates, with identical
+ * Uses equally-blocked 4x-unrolled 8-wide FP64 NEON (`float64x2_t`) AXPY,
+ * register-tiled 8-wide Stage-2 KDE, matched 2-wide NEON Cody-Waite + degree-13
+ * Horner `exp(z)` for Gaussian kernels, and 2-wide NEON sup-t updates, with identical
  * input/output wire format and identical compute-only CNTVCT_EL0 timer boundaries.
  * Compile: clang -O3 -mcpu=native -fno-fast-math -o build/gpv_c_simd baselines/c/gpv_c_simd.c -lm
  */
@@ -102,6 +103,42 @@ static double silverman_bw(const double *arr, uint64_t n, uint64_t kid, double *
     double scale = (iqr_sd > 0.0 && iqr_sd < sd) ? iqr_sd : sd;
     double ck = (kid == 0) ? (1.06 * 2.978) : (kid == 1 ? (1.06 * 2.214) : 1.06);
     return ck * scale * pow((double)n, -0.2);
+}
+
+static inline float64x2_t exp_neon_2d(float64x2_t v_z) {
+    /* Exact 2-wide FP64 NEON Cody-Waite + degree-13 Horner exp(z) matching dist/gpv_arm64 (<= 1 ULP). */
+    const float64x2_t v_neg708 = vdupq_n_f64(-708.0);
+    const float64x2_t v_inv_ln2 = vdupq_n_f64(1.44269504088896340736);
+    const float64x2_t v_ln2_hi = vreinterpretq_f64_u64(vdupq_n_u64(0x3FE62E42FEE00000ULL));
+    const float64x2_t v_ln2_lo = vreinterpretq_f64_u64(vdupq_n_u64(0x3DEA39EF35793C76ULL));
+    const float64x2_t v_one = vdupq_n_f64(1.0);
+    const int64x2_t v_bias = vdupq_n_s64(1023);
+
+    float64x2_t z_safe = vmaxq_f64(v_z, v_neg708);
+    float64x2_t k_f = vrndnq_f64(vmulq_f64(z_safe, v_inv_ln2));
+    float64x2_t r = vfmsq_f64(z_safe, k_f, v_ln2_hi);
+    r = vfmsq_f64(r, k_f, v_ln2_lo);
+
+    float64x2_t p = vdupq_n_f64(1.0 / 6227020800.0);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 479001600.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 39916800.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 3628800.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 362880.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 40320.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 5040.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 720.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 120.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 24.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 6.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 2.0), p, r);
+    p = vfmaq_f64(v_one, p, r);
+    p = vfmaq_f64(v_one, p, r);
+
+    int64x2_t k_i = vaddq_s64(vcvtq_s64_f64(k_f), v_bias);
+    float64x2_t scale = vreinterpretq_f64_s64(vshlq_n_s64(k_i, 52));
+    float64x2_t out = vmulq_f64(p, scale);
+    uint64x2_t mask = vcgeq_f64(v_z, v_neg708);
+    return vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(out), mask));
 }
 
 static inline void axpy_neon_4x(double *dst, const double *src, uint64_t n_pad, double alpha) {
@@ -211,10 +248,7 @@ static void kde_eval_neon(
                 t = vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(t), vcgeq_f64(t, v_zero)));
                 kv = (kid == 0) ? vmulq_f64(vmulq_f64(t, t), t) : t;
             } else {
-                double z0 = -0.5 * vgetq_lane_f64(u2, 0);
-                double z1 = -0.5 * vgetq_lane_f64(u2, 1);
-                double ev[2] = { (z0 >= -708.0) ? exp(z0) : 0.0, (z1 >= -708.0) ? exp(z1) : 0.0 };
-                kv = vld1q_f64(ev);
+                kv = exp_neon_2d(vmulq_f64(vdupq_n_f64(-0.5), u2));
             }
             acc_p = vfmaq_f64(acc_p, kv, wp);
         }
@@ -276,14 +310,15 @@ int main(int argc, char **argv) {
     for (int k = 0; k < 7; ++k) {
         if (!isfinite(d_hdr[k])) { free(raw_in); return 3; }
     }
-    if (rho < 0.0 || h_G_ovr < 0.0 || h_f_ovr < 0.0 || b_grid_hi < 0.0 || v_grid_hi < 0.0) { free(raw_in); return 3; }
+    if (rho < 0.0 || h_G_ovr < 0.0 || h_f_ovr < 0.0 || b_grid_lo < 0.0 || b_grid_hi < 0.0 || v_grid_lo < 0.0 || v_grid_hi < 0.0) { free(raw_in); return 3; }
     if (b_grid_hi > 0.0 && b_grid_hi <= b_grid_lo) { free(raw_in); return 3; }
     if (v_grid_hi > 0.0 && v_grid_hi <= v_grid_lo) { free(raw_in); return 3; }
 
     const double *bids = (const double *)(raw_in + IN_HDR_BYTES);
     for (uint64_t j = 0; j < N; ++j) {
-        if (!isfinite(bids[j])) { free(raw_in); return 3; }
+        if (!isfinite(bids[j]) || bids[j] < 0.0) { free(raw_in); return 3; }
     }
+    if (N > 10000ULL) { free(raw_in); return 6; }
     if (B >= 2 && (L * N > 100000000ULL || M * B > 100000000ULL)) { free(raw_in); return 6; }
 
     /* Allocations OUTSIDE compute timer */
@@ -379,6 +414,7 @@ int main(int argc, char **argv) {
             if (g_bid[j] <= 1e-15) return 7;
             double diff = G_bid[j] * inv_Im1 / g_bid[j];
             double vj = bj + diff;
+            if (!isfinite(vj)) return 7;
             v_bid[j] = vj;
             trim_flag[j] = 1.0;
             trim_auc[N_trim] = j / I;
@@ -409,6 +445,7 @@ int main(int argc, char **argv) {
     }
     if (b_grid_hi <= b_grid_lo) return 7;
     double db = (b_grid_hi - b_grid_lo) / (double)(M - 1);
+    if (!isfinite(db)) return 7;
     for (uint64_t m = 0; m < M; ++m) b_grid[m] = b_grid_lo + (double)m * db;
 
     kde_eval_neon(b_grid, M, bids, N, NULL, g_grid, G_grid, kid, inv_h_G, inv_h_G / (double)N, 1.0 / (double)N);
@@ -416,12 +453,13 @@ int main(int argc, char **argv) {
         if (g_grid[m] <= 1e-15) return 7;
         double diff = G_grid[m] * inv_Im1 / g_grid[m];
         v_grid_b[m] = b_grid[m] + diff;
+        if (!isfinite(v_grid_b[m])) return 7;
         shade_grid[m] = (v_grid_b[m] > 1e-15) ? (diff / v_grid_b[m]) : 0.0;
     }
 
     double h_f = silverman_bw(trim_v, N_trim, kid, sort_tmp);
     if (h_f_ovr > 0.0) h_f = h_f_ovr;
-    if (h_f <= 1e-15) return 7;
+    if (!isfinite(h_f) || h_f <= 1e-15) return 7;
     double inv_h_f = 1.0 / h_f;
     if (v_grid_hi <= 0.0) {
         v_grid_lo = 0.0;
@@ -429,6 +467,7 @@ int main(int argc, char **argv) {
     }
     if (v_grid_hi <= v_grid_lo) return 7;
     double dv = (v_grid_hi - v_grid_lo) / (double)(M - 1);
+    if (!isfinite(dv)) return 7;
     for (uint64_t m = 0; m < M; ++m) val_grid[m] = v_grid_lo + (double)m * dv;
 
     kde_eval_neon(val_grid, M, trim_v, N_trim, NULL, f_grid, NULL, kid, inv_h_f, inv_h_f / (double)N_trim, 0.0);
@@ -436,15 +475,19 @@ int main(int argc, char **argv) {
     F_grid[0] = 0.0;
     for (uint64_t m = 1; m < M; ++m) F_grid[m] = F_grid[m - 1] + 0.5 * dv * (f_grid[m - 1] + f_grid[m]);
     double f_mass = F_grid[M - 1];
-    if (f_mass <= 1e-15) return 7;
+    if (!isfinite(f_mass) || f_mass <= 1e-15) return 7;
     double inv_mass = 1.0 / f_mass;
-    for (uint64_t m = 0; m < M; ++m) F_grid[m] *= inv_mass;
+    for (uint64_t m = 0; m < M; ++m) {
+        F_grid[m] *= inv_mass;
+        if (!isfinite(F_grid[m])) return 7;
+    }
 
     for (uint64_t m = 0; m < M; ++m) {
         double f_norm = f_grid[m] * inv_mass;
         double Fpow = 1.0;
         for (uint64_t k = 0; k < I - 2; ++k) Fpow *= F_grid[m];
         integ[m] = (double)(I * (I - 1)) * val_grid[m] * Fpow * (1.0 - F_grid[m]) * f_norm;
+        if (!isfinite(integ[m])) return 7;
     }
     double tail = 0.0, best_rev = 0.0;
     uint64_t best_m = M - 1;
@@ -453,6 +496,7 @@ int main(int argc, char **argv) {
         double Fpow = 1.0;
         for (uint64_t k = 0; k < I - 1; ++k) Fpow *= F_grid[m];
         double R = (double)I * val_grid[m] * Fpow * (1.0 - F_grid[m]) + tail;
+        if (!isfinite(R)) return 7;
         rev_grid[m] = R;
         if (R >= best_rev) { best_rev = R; best_m = m; }
         if (m > 0) tail += 0.5 * dv * (integ[m - 1] + integ[m]);

@@ -38,7 +38,7 @@ GPV_VERSION = 1
 IN_HDR_BYTES = 128
 OUT_HDR_BYTES = 256
 
-# Stack state offsets (x19 points to 720-byte aligned frame on stack)
+# Stack state offsets (x19 points to 800-byte aligned frame on stack; STATE_SIZE = 0x320)
 S_IN_PTR = 0x00
 S_IN_SIZE = 0x08
 S_OUT_PATH = 0x10
@@ -178,12 +178,18 @@ def _add_constants(asm: Arm64Asm) -> None:
         asm.add_f64x2_const(f"v_exp_c{deg}", 1.0 / math.factorial(deg))
 
 
-def _emit_check_finite_d(asm: Arm64Asm, dreg: int, fail_lbl: str) -> None:
-    """Branch to fail_lbl if dreg is NaN or +/-Inf. Clobbers x10, x11, x12."""
-    asm.fmov_x_d(10, dreg)
-    asm.ubfx(11, 10, 52, 11)
-    asm.movz(12, 0x7FF)
-    asm.cmp(11, 12)
+def _emit_check_finite_d(
+    asm: Arm64Asm,
+    dreg: int,
+    fail_lbl: str,
+    scratch: tuple[int, int, int] = (10, 11, 12),
+) -> None:
+    """Branch to fail_lbl if dreg is NaN or +/-Inf. Clobbers scratch registers."""
+    r0, r1, r2 = scratch
+    asm.fmov_x_d(r0, dreg)
+    asm.ubfx(r1, r0, 52, 11)
+    asm.movz(r2, 0x7FF)
+    asm.cmp(r1, r2)
     asm.b_cond("eq", fail_lbl)
 
 
@@ -308,7 +314,7 @@ def _emit_quantile_sorted_subroutine(asm: Arm64Asm) -> None:
 
 
 def _emit_pow_neg_fifth_subroutine(asm: Arm64Asm) -> None:
-    """Compute x0^(-1/5) to <= 1 ULP using exponent seed + 12 Newton-Raphson iterations.
+    """Compute x0^(-1/5) to <= 2 ULP using exponent seed + 12 residual Newton-Raphson iterations.
 
     Input: x0 = integer n (>= 1)
     Output: d0 = n^(-0.2)
@@ -327,7 +333,6 @@ def _emit_pow_neg_fifth_subroutine(asm: Arm64Asm) -> None:
     asm.fmov_d_x(0, 5)  # d0 = y = 2^(-(exp2 // 5))
 
     asm.ldr_d_lit(2, "c_02")
-    asm.ldr_d_lit(3, "c_40")
     asm.ldr_d_lit(4, "c_one")
     asm.movz(5, 12)
     asm.label("_pnf_loop")
@@ -335,8 +340,8 @@ def _emit_pow_neg_fifth_subroutine(asm: Arm64Asm) -> None:
     asm.fmul_d(5, 5, 5)  # y^4
     asm.fmul_d(5, 5, 1)  # n * y^4
     asm.fdiv_d(5, 4, 5)  # 1 / (n * y^4)
-    asm.fmadd_d(0, 3, 0, 5)  # 4*y + 1/(n*y^4)
-    asm.fmul_d(0, 0, 2)  # 0.2 * (...)
+    asm.fsub_d(5, 5, 0)  # diff = 1/(n*y^4) - y
+    asm.fmadd_d(0, 2, 5, 0)  # y <- y + 0.2 * diff
     asm.subs_imm(5, 5, 1)
     asm.b_cond("ne", "_pnf_loop")
     asm.ret()
@@ -1043,8 +1048,8 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
         _emit_check_finite_d(asm, 0, "_err_bad_input")
         asm.str_d(0, 19, st_off)
 
-    # rho >= 0, h_G_ovr >= 0, h_f_ovr >= 0
-    for st_off in (S_RHO, S_HG_OVR, S_HF_OVR):
+    # rho >= 0, h_G_ovr >= 0, h_f_ovr >= 0, b_grid_lo >= 0, v_grid_lo >= 0
+    for st_off in (S_RHO, S_HG_OVR, S_HF_OVR, S_BGLO, S_VGLO):
         asm.ldr_d(0, 19, st_off)
         asm.fcmp_d_zero(0)
         asm.b_cond("mi", "_err_bad_input")
@@ -1068,7 +1073,7 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.b_cond("le", "_err_bad_input")
     asm.label("_vg_chk_ok")
 
-    # Scan ALL N bids for finiteness
+    # Scan ALL N bids for finiteness and non-negativity (bids >= 0)
     asm.add_imm(0, 20, IN_HDR_BYTES)
     asm.str(0, 19, S_BIDS_PTR)
     asm.movz(1, 0)
@@ -1077,6 +1082,8 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.b_cond("hs", "_chk_bids_ok")
     asm.ldr_d_reg_lsl3(0, 0, 1)
     _emit_check_finite_d(asm, 0, "_err_bad_input")
+    asm.fcmp_d_zero(0)
+    asm.b_cond("mi", "_err_bad_input")
     asm.add_imm(1, 1, 1)
     asm.b("_chk_bids_loop")
     asm.label("_chk_bids_ok")
@@ -1092,7 +1099,12 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.and_reg(2, 2, 1)
     asm.str(2, 19, S_N_PAD)  # N_pad
 
-    # Safety cap on workspace memory when B >= 2: L*N <= 100_000_000 and M*B <= 100_000_000
+    # Unconditional O(N^2) Stage-1 work cap (N <= 10,000 => N^2 <= 1e8 even when B == 0)
+    asm.movz(3, 10_000)
+    asm.cmp(24, 3)
+    asm.b_cond("hi", "_err_oom")
+
+    # Safety cap on bootstrap workspace when B >= 2: L*N <= 100_000_000 and M*B <= 100_000_000
     asm.cbz(26, "_ws_caps_ok")
     asm.mov_imm64(3, 100_000_000)
     asm.mul(4, 22, 24)  # L * N
@@ -1406,6 +1418,7 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.fmul_d(3, 1, 10)  # G_j / (I - 1)
     asm.fdiv_d(3, 3, 2)  # markup_abs = G_j / ((I - 1) * g_j)
     asm.fadd_d(4, 0, 3)  # v_j = b_j + markup_abs
+    _emit_check_finite_d(asm, 4, "_err_degen", scratch=(4, 5, 6))
     asm.str_d_reg_lsl3(4, 13, 0)  # v_bid[j] = v_j
     asm.str_d_reg_lsl3(7, 14, 0)  # trim_flag[j] = 1.0
 
@@ -1505,6 +1518,7 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.sub_imm(3, 25, 1)
     asm.ucvtf_d_x(3, 3)
     asm.fdiv_d(2, 2, 3)  # step = (hi - lo) / (M - 1)
+    _emit_check_finite_d(asm, 2, "_err_degen")
     asm.ldr(10, 19, S_P_B_GRID)
     asm.movz(4, 0)
     asm.label("_fill_bgrid")
@@ -1554,6 +1568,7 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.fmul_d(3, 1, 8)
     asm.fdiv_d(3, 3, 2)  # v_m - b_m
     asm.fadd_d(4, 0, 3)  # v_m
+    _emit_check_finite_d(asm, 4, "_err_degen", scratch=(4, 5, 6))
     asm.str_d_reg_lsl3(4, 13, 0)
     asm.fcmp_d(4, 9)
     asm.b_cond("le", "_vgrid_sh0")
@@ -1607,6 +1622,7 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.sub_imm(3, 25, 1)
     asm.ucvtf_d_x(3, 3)
     asm.fdiv_d(2, 2, 3)  # dv
+    _emit_check_finite_d(asm, 2, "_err_degen")
     asm.ldr(10, 19, S_P_VAL_GRID)
     asm.movz(4, 0)
     asm.label("_fill_vgrid")
@@ -1663,7 +1679,8 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.b("_cdf_trap")
     asm.label("_cdf_trap_done")
 
-    # Guard F_mass > 1e-15
+    # Guard F_mass finite AND > 1e-15 (rejects +Inf overflow on extreme grids!)
+    _emit_check_finite_d(asm, 10, "_err_degen", scratch=(4, 5, 6))
     asm.ldr_d_lit(11, "c_eps")
     asm.fcmp_d(10, 11)
     asm.b_cond("le", "_err_degen")
@@ -1678,6 +1695,7 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.b_cond("hs", "_cdf_norm_done")
     asm.ldr_d_reg_lsl3(2, 12, 0)
     asm.fmul_d(2, 2, 11)
+    _emit_check_finite_d(asm, 2, "_err_degen", scratch=(4, 5, 6))
     asm.str_d_reg_lsl3(2, 12, 0)
     asm.add_imm(0, 0, 1)
     asm.b("_cdf_norm")
@@ -1715,6 +1733,7 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.fmul_d(5, 5, 4)  # * F^(I-2)
     asm.fmul_d(5, 5, 3)  # * (1 - F)
     asm.fmul_d(5, 5, 2)  # * f_norm
+    _emit_check_finite_d(asm, 5, "_err_degen", scratch=(4, 5, 6))
     asm.str_d_reg_lsl3(5, 14, 0)
     asm.add_imm(0, 0, 1)
     asm.b("_rev_integ")
@@ -1742,6 +1761,7 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.fmul_d(5, 5, 4)  # * F^(I-1)
     asm.fmul_d(5, 5, 3)  # * (1 - F)
     asm.fadd_d(5, 5, 6)  # R(r_m) = term1 + tail
+    _emit_check_finite_d(asm, 5, "_err_degen", scratch=(3, 4, 6))
     asm.str_d_reg_lsl3(5, 13, 0)
 
     # Track max R(r_m) (strictly ordered comparison; prefer lowest r on exact tie)

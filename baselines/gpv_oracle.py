@@ -214,9 +214,13 @@ def run_gpv_oracle(
 ) -> dict[str, object]:
     """Independent NumPy/SciPy reference implementation of GPV (2000) + bootstrap."""
     bids_2d = np.ascontiguousarray(bids, dtype=np.float64)
+    if not np.all(np.isfinite(bids_2d)) or np.any(bids_2d < 0.0):
+        raise ValueError("Bids must be finite and non-negative")
     L, I = bids_2d.shape
     flat = bids_2d.ravel()
     N = flat.size
+    if N > 10_000:
+        raise ValueError(f"N={N} exceeds Stage-1 O(N^2) safety cap (10,000)")
     M = n_grid
     B = n_boot
 
@@ -269,15 +273,21 @@ def run_gpv_oracle(
 
     F_raw = integrate.cumulative_trapezoid(f_grid, val_grid, initial=0.0)
     f_cdf_mass = float(F_raw[-1])
+    if not math.isfinite(f_cdf_mass) or f_cdf_mass <= 1e-15:
+        raise ValueError(f"Degenerate or non-finite valuation CDF mass: {f_cdf_mass}")
     F_grid = F_raw / f_cdf_mass
     f_norm = f_grid / f_cdf_mass
 
     integ = I * (I - 1) * val_grid * (F_grid ** (I - 2)) * (1.0 - F_grid) * f_norm
     dv = val_grid[1] - val_grid[0]
+    if not math.isfinite(dv) or not np.all(np.isfinite(integ)):
+        raise ValueError("Non-finite Myerson revenue integrand")
     tail = np.zeros(M, dtype=np.float64)
     for m in range(M - 2, -1, -1):
         tail[m] = tail[m + 1] + 0.5 * dv * (integ[m] + integ[m + 1])
     rev_grid = I * val_grid * (F_grid ** (I - 1)) * (1.0 - F_grid) + tail
+    if not np.all(np.isfinite(rev_grid)):
+        raise ValueError("Non-finite Myerson revenue curve")
     best_m = int(np.argmax(rev_grid))
     rev_no_reserve = float(rev_grid[0])
     opt_reserve = float(val_grid[best_m])

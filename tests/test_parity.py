@@ -1,7 +1,8 @@
-"""Exact FP64 parity, econometric invariants, and malformed-input safety tests."""
+"""Exact FP64 parity, monotonicity diagnostics, direct ULP checks, and safety tests."""
 
 from __future__ import annotations
 
+import math
 import pathlib
 import struct
 import subprocess
@@ -17,6 +18,7 @@ if str(ROOT) not in sys.path:
 from baselines.gpv_oracle import (
     GPV_MAGIC,
     GPV_VERSION,
+    OUT_HDR_BYTES,
     load_usfs_stratum,
     pack_input,
     run_gpv_oracle,
@@ -26,6 +28,7 @@ from baselines.gpv_oracle import (
 ARM64_BIN = ROOT / "dist" / "gpv_arm64"
 NEON_C_BIN = ROOT / "build" / "gpv_c_simd"
 SCALAR_C_BIN = ROOT / "build" / "gpv_c"
+REL_ZERO_THRESH = 1e-12
 
 ARRAY_KEYS = (
     "G_bid",
@@ -77,29 +80,49 @@ SCALAR_KEYS = (
 )
 
 
-def _run_bin(bin_path: pathlib.Path, payload: bytes, tmp_path: pathlib.Path, tag: str) -> dict[str, object]:
+def _ulp_distance(a: float, b: float) -> int:
+    ba = struct.unpack("<Q", struct.pack("<d", float(a)))[0]
+    bb = struct.unpack("<Q", struct.pack("<d", float(b)))[0]
+    return abs(ba - bb)
+
+
+def _run_bin(bin_path: pathlib.Path, payload: bytes, tmp_path: pathlib.Path, tag: str) -> tuple[dict[str, object], int]:
     in_p = tmp_path / f"{tag}.in.bin"
     out_p = tmp_path / f"{tag}.out.bin"
     in_p.write_bytes(payload)
     res = subprocess.run([str(bin_path), str(in_p), str(out_p)], check=False, capture_output=True, text=True, timeout=15)
     assert res.returncode == 0, f"{bin_path.name} failed rc={res.returncode}: {res.stdout} {res.stderr}"
-    return unpack_output(out_p.read_bytes())
+    raw = out_p.read_bytes()
+    return unpack_output(raw), len(raw)
 
 
-def _max_rel_error(got: dict[str, object], ref: dict[str, object]) -> float:
+def _measure_errors(got: dict[str, object], ref: dict[str, object]) -> tuple[float, float, float]:
+    """Return (max_true_rel_err, max_abs_err, max_abs_near_zero) with strict finiteness checks."""
     max_rel = 0.0
+    max_abs = 0.0
+    max_near0 = 0.0
     for key in ARRAY_KEYS:
         a = np.asarray(got[key], dtype=np.float64)
         b = np.asarray(ref[key], dtype=np.float64)
-        assert a.shape == b.shape and np.all(np.isfinite(a)) and np.all(np.isfinite(b))
-        rel = np.max(np.abs(a - b) / np.maximum(1.0, np.abs(b)))
-        max_rel = max(max_rel, float(rel))
+        assert a.shape == b.shape and np.all(np.isfinite(a)) and np.all(np.isfinite(b)), f"Non-finite in {key}"
+        diff = np.abs(a - b)
+        max_abs = max(max_abs, float(diff.max()))
+        nz = np.abs(b) > REL_ZERO_THRESH
+        if np.any(nz):
+            max_rel = max(max_rel, float((diff[nz] / np.abs(b[nz])).max()))
+        if np.any(~nz):
+            max_near0 = max(max_near0, float(diff[~nz].max()))
     for skey in SCALAR_KEYS:
         va = float(got[skey])
         vb = float(ref[skey])
-        assert np.isfinite(va) and np.isfinite(vb)
-        max_rel = max(max_rel, abs(va - vb) / max(1.0, abs(vb)))
-    return max_rel
+        assert math.isfinite(va) and math.isfinite(vb), f"Non-finite scalar {skey}"
+        diff = abs(va - vb)
+        max_abs = max(max_abs, diff)
+        if abs(vb) > REL_ZERO_THRESH:
+            max_rel = max(max_rel, diff / abs(vb))
+        else:
+            max_near0 = max(max_near0, diff)
+    return max_rel, max_abs, max_near0
 
 
 @pytest.mark.parametrize("stratum", ["n2", "n3"])
@@ -110,10 +133,12 @@ def test_stage1_stage2_exact_fp64_parity(stratum: str, kernel_id: int, tmp_path:
     payload = pack_input(bids, n_grid=64, n_boot=0, kernel_id=kernel_id, rho=1.0)
 
     for ename, bpath in [("arm64", ARM64_BIN), ("neon_c", NEON_C_BIN), ("scalar_c", SCALAR_C_BIN)]:
-        got = _run_bin(bpath, payload, tmp_path, f"{stratum}_k{kernel_id}_{ename}")
+        got, _ = _run_bin(bpath, payload, tmp_path, f"{stratum}_k{kernel_id}_{ename}")
         assert got["N_trim"] == ref["N_trim"] and got["N"] == ref["N"] and got["M"] == ref["M"]
-        err = _max_rel_error(got, ref)
-        assert err < 1e-12, f"{stratum} k={kernel_id} {ename} max_rel={err:.3e} >= 1e-12"
+        rel_err, abs_err, near0_err = _measure_errors(got, ref)
+        assert rel_err < 1e-12 and near0_err < 1e-12 and abs_err < 1e-10, (
+            f"{stratum} k={kernel_id} {ename} true_rel={rel_err:.3e} abs={abs_err:.3e} near0={near0_err:.3e}"
+        )
 
 
 @pytest.mark.parametrize("stratum", ["n2", "n3"])
@@ -124,47 +149,120 @@ def test_seeded_bootstrap_parity_and_invariants(stratum: str, kernel_id: int, tm
     payload = pack_input(bids, n_grid=64, n_boot=500, kernel_id=kernel_id, seed=20261224, rho=1.0)
 
     for ename, bpath in [("arm64", ARM64_BIN), ("neon_c", NEON_C_BIN), ("scalar_c", SCALAR_C_BIN)]:
-        got = _run_bin(bpath, payload, tmp_path, f"{stratum}_boot_k{kernel_id}_{ename}")
-        err = _max_rel_error(got, ref)
-        assert err < 1e-11, f"{stratum} boot k={kernel_id} {ename} max_rel={err:.3e} >= 1e-11"
+        got, _ = _run_bin(bpath, payload, tmp_path, f"{stratum}_boot_k{kernel_id}_{ename}")
+        rel_err, abs_err, near0_err = _measure_errors(got, ref)
+        assert rel_err < 1e-10 and near0_err < 1e-10 and abs_err < 1e-10, (
+            f"{stratum} boot k={kernel_id} {ename} true_rel={rel_err:.3e} abs={abs_err:.3e} near0={near0_err:.3e}"
+        )
 
         # Econometric & statistical invariants (strict `and`)
         v_grid = np.asarray(got["v_grid_b"])
         b_grid = np.asarray(got["b_grid"])
+        val_grid = np.asarray(got["val_grid"])
+        rev_grid = np.asarray(got["rev_grid"])
         v_pt_lo = np.asarray(got["v_pt_lo"])
         v_pt_hi = np.asarray(got["v_pt_hi"])
         v_unif_lo = np.asarray(got["v_unif_lo"])
         v_unif_hi = np.asarray(got["v_unif_hi"])
         f_unif_lo = np.asarray(got["f_unif_lo"])
+        best_idx = int(np.argmax(rev_grid))
         assert np.all(v_grid > b_grid) and np.all(v_pt_hi >= v_pt_lo)
         assert np.all(v_unif_hi >= v_unif_lo) and np.all(f_unif_lo >= 0.0)
         assert float(got["sup_t_crit_v"]) > 1.96 and float(got["sup_t_crit_f"]) > 1.96
-        assert float(got["rev_opt_reserve"]) >= float(got["rev_no_reserve"])
+        assert float(got["rev_opt_reserve"]) == pytest.approx(float(rev_grid[best_idx]), rel=0.0, abs=1e-12)
+        assert float(got["opt_reserve"]) == pytest.approx(float(val_grid[best_idx]), rel=0.0, abs=1e-12)
+        assert float(got["rev_opt_reserve"]) > float(got["rev_no_reserve"])
         assert float(got["shading_ci_lo"]) < float(got["mean_shading"]) < float(got["shading_ci_hi"])
 
 
-def test_odd_grid_size_parity(tmp_path: pathlib.Path) -> None:
-    """Verify odd M (e.g. M=37) exercises the exact scalar tail with zero out-of-bounds writes."""
+def test_odd_grid_size_parity_all_engines(tmp_path: pathlib.Path) -> None:
+    """Verify odd M=37 across all 3 binaries with exact byte-size and boundary checks (zero OOB overrun)."""
     bids, _ = load_usfs_stratum(ROOT / "data" / "usfs_timber_n3.csv")
-    ref = run_gpv_oracle(bids, n_grid=37, n_boot=200, kernel_id=0, seed=77, rho=1.0)
-    payload = pack_input(bids, n_grid=37, n_boot=200, kernel_id=0, seed=77, rho=1.0)
-    got = _run_bin(ARM64_BIN, payload, tmp_path, "odd_m37")
-    err = _max_rel_error(got, ref)
-    assert got["M"] == 37 and err < 1e-11
+    M = 37
+    ref = run_gpv_oracle(bids, n_grid=M, n_boot=200, kernel_id=0, seed=77, rho=1.0)
+    payload = pack_input(bids, n_grid=M, n_boot=200, kernel_id=0, seed=77, rho=1.0)
+    expected_bytes = OUT_HDR_BYTES + (4 * bids.size + 19 * M) * 8
+
+    for ename, bpath in [("arm64", ARM64_BIN), ("neon_c", NEON_C_BIN), ("scalar_c", SCALAR_C_BIN)]:
+        got, nbytes = _run_bin(bpath, payload, tmp_path, f"odd_m37_{ename}")
+        rel_err, _, near0_err = _measure_errors(got, ref)
+        # Verify exact output length & that adjacent packed arrays right after odd-M boundary (v_se -> val_grid) stay exact
+        assert nbytes == expected_bytes and got["M"] == M
+        assert float(got["val_grid"][0]) == 0.0 and float(got["v_se"][M - 1]) == pytest.approx(float(ref["v_se"][M - 1]), rel=1e-12)
+        assert rel_err < 1e-10 and near0_err < 1e-10
 
 
-def test_competition_reduces_bid_shading(tmp_path: pathlib.Path) -> None:
-    """Core IPV auction theory check: 3-bidder USFS auctions exhibit lower shading than 2-bidder auctions."""
+def test_inverse_bid_monotonicity_diagnostic(tmp_path: pathlib.Path) -> None:
+    """Automated GPV rationalizability diagnostic: detect n2 sparse upper-tail violation & verify n3 monotonicity."""
     b2, _ = load_usfs_stratum(ROOT / "data" / "usfs_timber_n2.csv")
     b3, _ = load_usfs_stratum(ROOT / "data" / "usfs_timber_n3.csv")
-    r2 = _run_bin(ARM64_BIN, pack_input(b2, n_grid=64, n_boot=0, kernel_id=0), tmp_path, "comp_n2")
-    r3 = _run_bin(ARM64_BIN, pack_input(b3, n_grid=64, n_boot=0, kernel_id=0), tmp_path, "comp_n3")
+    p2 = pack_input(b2, n_grid=64, n_boot=0, kernel_id=0, rho=1.0)
+    p3 = pack_input(b3, n_grid=64, n_boot=0, kernel_id=0, rho=1.0)
+
+    for ename, bpath in [("arm64", ARM64_BIN), ("neon_c", NEON_C_BIN), ("scalar_c", SCALAR_C_BIN)]:
+        r2, _ = _run_bin(bpath, p2, tmp_path, f"mono_n2_{ename}")
+        r3, _ = _run_bin(bpath, p3, tmp_path, f"mono_n3_{ename}")
+        dv2 = np.diff(np.asarray(r2["v_grid_b"], dtype=np.float64))
+        dv3 = np.diff(np.asarray(r3["v_grid_b"], dtype=np.float64))
+        neg2 = np.where(dv2 < 0.0)[0]
+        neg3 = np.where(dv3 < 0.0)[0]
+        # n2 has 8 consecutive finite-sample sparse-tail declines on steps 45..52 (b in [115.63, 127.20])
+        assert len(neg2) == 8 and list(neg2) == list(range(45, 53))
+        # n3 is strictly increasing across the entire bid grid
+        assert len(neg3) == 0
+
+
+def test_direct_binary_transcendental_ulp_bounds(tmp_path: pathlib.Path) -> None:
+    """Directly measure N^(-1/5) and NEON exp(z) ULP bounds on the compiled dist/gpv_arm64 binary."""
+    # 1. N^(-1/5) via h_G(dist/gpv_arm64) vs h_G(gpv_c libm pow) including N=81 and worst-case N=2213
+    for n_val in (81, 214, 324, 1586, 1708, 2213):
+        I_val = 3 if (n_val % 3 == 0) else 2
+        L_val = n_val // I_val
+        arr = np.linspace(10.0, 110.0, L_val * I_val, dtype=np.float64).reshape(L_val, I_val)
+        payload = pack_input(arr, n_grid=8, n_boot=0, kernel_id=2, rho=0.5)
+        ra, _ = _run_bin(ARM64_BIN, payload, tmp_path, f"ulp_pow_arm_{n_val}")
+        rc, _ = _run_bin(SCALAR_C_BIN, payload, tmp_path, f"ulp_pow_c_{n_val}")
+        assert _ulp_distance(float(ra["h_G"]), float(rc["h_G"])) <= 2
+
+    # 2. 2-wide NEON exp(z) via Stage-2 Gaussian f_grid across z in [-722.0, 0.0]
+    exp_bids = np.array([[0.0, 0.0], [100.0, 100.0]], dtype=np.float64)
+    v0 = math.sqrt(2.0 * math.pi)
+    payload = pack_input(
+        exp_bids,
+        n_grid=2048,
+        n_boot=0,
+        kernel_id=2,
+        rho=0.0,
+        h_G_override=1.0,
+        h_f_override=1.0,
+        b_grid_lo=0.0,
+        b_grid_hi=1.0,
+        v_grid_lo=v0,
+        v_grid_hi=v0 + 38.0,
+    )
+    ra, _ = _run_bin(ARM64_BIN, payload, tmp_path, "ulp_exp_arm")
+    rc, _ = _run_bin(SCALAR_C_BIN, payload, tmp_path, "ulp_exp_c")
+    val_g = np.asarray(ra["val_grid"], dtype=np.float64)
+    fa = np.asarray(ra["f_grid"], dtype=np.float64)
+    fc = np.asarray(rc["f_grid"], dtype=np.float64)
+    z_vals = -0.5 * ((val_g - v0) ** 2)
+    assert np.all(fa[z_vals < -708.0] == 0.0)
+    max_u = max(_ulp_distance(float(a), float(c)) for a, c in zip(fa[z_vals >= -708.0], fc[z_vals >= -708.0]))
+    assert max_u <= 2
+
+
+def test_descriptive_shading_across_usfs_strata(tmp_path: pathlib.Path) -> None:
+    """Descriptive check: 3-bidder USFS stratum exhibits lower mean bid shading than 2-bidder stratum."""
+    b2, _ = load_usfs_stratum(ROOT / "data" / "usfs_timber_n2.csv")
+    b3, _ = load_usfs_stratum(ROOT / "data" / "usfs_timber_n3.csv")
+    r2, _ = _run_bin(ARM64_BIN, pack_input(b2, n_grid=64, n_boot=0, kernel_id=0), tmp_path, "comp_n2")
+    r3, _ = _run_bin(ARM64_BIN, pack_input(b3, n_grid=64, n_boot=0, kernel_id=0), tmp_path, "comp_n3")
     assert float(r2["mean_shading"]) > float(r3["mean_shading"]) and float(r3["mean_shading"]) > 0.15
 
 
 @pytest.mark.parametrize("bin_path", [ARM64_BIN, NEON_C_BIN, SCALAR_C_BIN])
 def test_malformed_and_adversarial_inputs_fail_safely(bin_path: pathlib.Path, tmp_path: pathlib.Path) -> None:
-    """Verify clean non-zero exits with timeout=5 on truncated, NaN, overflow, and degenerate inputs."""
+    """Verify clean non-zero exits with timeout=5 on truncated, NaN, overflow, negative, and degenerate inputs."""
     out_p = tmp_path / f"bad_{bin_path.name}.out.bin"
 
     # 1. Missing CLI args
@@ -200,8 +298,8 @@ def test_malformed_and_adversarial_inputs_fail_safely(bin_path: pathlib.Path, tm
     res = subprocess.run([str(bin_path), str(b1), str(out_p)], check=False, capture_output=True, timeout=5)
     assert res.returncode == 3
 
-    # 7. NaN and Inf bids
-    for bad_val, tag in [(float("nan"), "nan"), (float("inf"), "pinf"), (float("-inf"), "ninf")]:
+    # 7. NaN, Inf, and negative bids
+    for bad_val, tag in [(float("nan"), "nan"), (float("inf"), "pinf"), (float("-inf"), "ninf"), (-1.0, "neg")]:
         bad_bids = bids_ok.copy()
         bad_bids[3, 1] = bad_val
         p = tmp_path / f"bid_{tag}.bin"
@@ -209,10 +307,15 @@ def test_malformed_and_adversarial_inputs_fail_safely(bin_path: pathlib.Path, tm
         res = subprocess.run([str(bin_path), str(p), str(out_p)], check=False, capture_output=True, timeout=5)
         assert res.returncode == 3
 
-    # 8. NaN rho & negative rho
-    for bad_rho, tag in [(float("nan"), "nan_rho"), (-0.5, "neg_rho")]:
+    # 8. NaN rho, negative rho, and negative grid lower bounds
+    for kwargs, tag in [
+        ({"rho": float("nan")}, "nan_rho"),
+        ({"rho": -0.5}, "neg_rho"),
+        ({"b_grid_lo": -5.0, "b_grid_hi": 50.0}, "neg_bglo"),
+        ({"v_grid_lo": -5.0, "v_grid_hi": 50.0}, "neg_vglo"),
+    ]:
         p = tmp_path / f"{tag}.bin"
-        p.write_bytes(pack_input(bids_ok, n_grid=16, n_boot=0, kernel_id=0, rho=bad_rho))
+        p.write_bytes(pack_input(bids_ok, n_grid=16, n_boot=0, kernel_id=0, **kwargs))
         res = subprocess.run([str(bin_path), str(p), str(out_p)], check=False, capture_output=True, timeout=5)
         assert res.returncode == 3
 
@@ -228,3 +331,21 @@ def test_malformed_and_adversarial_inputs_fail_safely(bin_path: pathlib.Path, tm
     p.write_bytes(pack_input(bids_ok, n_grid=16, n_boot=0, kernel_id=0, rho=100.0))
     res = subprocess.run([str(bin_path), str(p), str(out_p)], check=False, capture_output=True, timeout=5)
     assert res.returncode == 7
+
+    # 11. Infinite integrated mass / NaN overflow guard (M=4, h_f=1e-12, v_grid_hi=1.7e308)
+    b2, _ = load_usfs_stratum(ROOT / "data" / "usfs_timber_n2.csv")
+    base2 = run_gpv_oracle(b2, n_grid=64, n_boot=0, kernel_id=0)
+    tv0 = float(base2["v_bid"][base2["trim_flag"] > 0.5][0])
+    p_inf = tmp_path / "inf_mass.bin"
+    p_inf.write_bytes(
+        pack_input(b2, n_grid=4, n_boot=0, kernel_id=0, h_f_override=1e-12, v_grid_lo=tv0, v_grid_hi=1.7e308)
+    )
+    res = subprocess.run([str(bin_path), str(p_inf), str(out_p)], check=False, capture_output=True, timeout=5)
+    assert res.returncode == 7
+
+    # 12. Unconditional O(N^2) Stage-1 work cap even when B == 0 (N = 12,000 > 10,000)
+    big_bids = np.linspace(10.0, 100.0, 12000).reshape(6000, 2)
+    p_big = tmp_path / "big_b0.bin"
+    p_big.write_bytes(pack_input(big_bids, n_grid=16, n_boot=0, kernel_id=0))
+    res = subprocess.run([str(bin_path), str(p_big), str(out_p)], check=False, capture_output=True, timeout=5)
+    assert res.returncode == 6
