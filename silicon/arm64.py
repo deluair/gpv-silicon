@@ -843,6 +843,22 @@ class Arm64Asm:
         """FMLA Vd.2D, Vn.2D, Vm.2D (2-wide FP64 SIMD fused multiply-accumulate)."""
         self.emit(0x4E60CC00 | (_check_reg(vm) << 16) | (_check_reg(vn) << 5) | _check_reg(vd))
 
+    def fmla_2d_elem0(self, vd: int, vn: int, vm: int) -> None:
+        """FMLA Vd.2D, Vn.2D, Vm.D[0] (2-wide FP64 SIMD indexed-lane fused multiply-accumulate)."""
+        self.emit(0x4FC01000 | (_check_reg(vm) << 16) | (_check_reg(vn) << 5) | _check_reg(vd))
+
+    def fmul_2d_elem0(self, vd: int, vn: int, vm: int) -> None:
+        """FMUL Vd.2D, Vn.2D, Vm.D[0] (2-wide FP64 SIMD indexed-lane multiply)."""
+        self.emit(0x4FC09000 | (_check_reg(vm) << 16) | (_check_reg(vn) << 5) | _check_reg(vd))
+
+    def ld1r_2d_post(self, vt: int, rn: int) -> None:
+        """LD1R { Vt.2D }, [Xn], #8 (load FP64 scalar, broadcast to both lanes, post-increment ptr by 8)."""
+        self.emit(0x4DDFCC00 | (_check_reg(rn) << 5) | _check_reg(vt))
+
+    def fcmge_2d_zero(self, vd: int, vn: int) -> None:
+        """FCMGE Vd.2D, Vn.2D, #0.0 (2-wide FP64 >= 0.0 mask)."""
+        self.emit(0x6EE0C800 | (_check_reg(vn) << 5) | _check_reg(vd))
+
     def fsqrt_2d(self, vd: int, vn: int) -> None:
         """FSQRT Vd.2D, Vn.2D"""
         self.emit(0x6EE1F800 | (_check_reg(vn) << 5) | _check_reg(vd))

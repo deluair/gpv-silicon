@@ -87,8 +87,8 @@ Two practical takeaways emerge: (1) across interior truncations `q92`–`q98` wi
 
 ### Binary & Mach-O Properties (`dist/gpv_arm64`)
 
-- **Size:** **16,630 bytes** total signed Mach-O file (`9,392` B `__text` = `2,348` AArch64 instructions, `615` B `__const` rodata, inline SHA-256 ad-hoc `LC_CODE_SIGNATURE`). The `__TEXT` code+rodata payload (`10,007` B) fits inside a single 16 KiB Apple Silicon VM page, and the total signed executable (`16,630` B) is well within the `65,536` B budget.
-- **NEON & Syscalls:** **168** genuine 128-bit FP64 NEON `.2d` instructions and **35** direct XNU `svc #0x80` kernel traps (`open`, `lseek`, `mmap`, `write`, `close`, `exit`).
+- **Size:** **16,630 bytes** total signed Mach-O file (`10,160` B `__text` = `2,540` AArch64 instructions, `615` B `__const` rodata, inline SHA-256 ad-hoc `LC_CODE_SIGNATURE`). The `__TEXT` code+rodata payload (`10,775` B) fits inside a single 16 KiB Apple Silicon VM page, and the total signed executable (`16,630` B) is well within the `65,536` B budget.
+- **NEON & Syscalls:** **272** genuine 128-bit FP64 NEON `.2d` instructions (`454` total NEON/Q ops) and **35** direct XNU `svc #0x80` kernel traps (`open`, `lseek`, `mmap`, `write`, `close`, `exit`).
 - **Dynamic Linking Qualification:** The Mach-O header includes `LC_LOAD_DYLIB /usr/lib/libSystem.B.dylib` strictly because macOS `dyld` requires it for main executables on modern Darwin kernels; `nm -u dist/gpv_arm64` exits 0 with **empty output** (zero symbols imported, zero `libc`/`libm` functions called, zero `__stubs`).
 - **Measured Transcendental ULP Bounds (Zero `libm`, Direct Binary + Exhaustive Verification):**
   - `N^(-1/5)` (exponent seed + 12 residual Newton-Raphson `fmadd` iterations): **≤ 2 ULP** across **all 999,999 integers** $N \in [2, 1\,000\,000]$ (worst-case `N = 2,213`; `0 ULP` at `N = 81`) via fused-FMA exhaustive scan, and **≤ 2 ULP** measured directly on `dist/gpv_arm64` `h_G` vs `gpv_c` (`libm pow`) across `N ∈ {8, 81, 214, 324, 1586, 1708, 2213, 4096}`.
@@ -98,44 +98,59 @@ Two practical takeaways emerge: (1) across interior truncations `q92`–`q98` wi
 
 | Address | Machine Word | Assembly | Kernel Role |
 |---|---|---|---|
-| `0x100002f3c` | `6e7ee404` | `fcmge.2d v4, v0, v30` | Branchless `1 - u^2 >= 0` support mask (lanes 0–1) |
-| `0x100002f4c` | `4e241c00` | `and.16b v0, v0, v4` | Zero outside compact support `[-1, 1]` |
-| `0x100002f5c` | `6e60dc04` | `fmul.2d v4, v0, v0` | Triweight `(1 - u^2)^2` (4-way unrolled `v0..v3`) |
-| `0x100002f6c` | `6e60dc80` | `fmul.2d v0, v4, v0` | Triweight `(1 - u^2)^3` |
-| `0x100002f7c` | `4e7ccc10` | `fmla.2d v16, v0, v28` | Register-tiled FMA into `v16..v19` accumulators |
-| `0x100003110` | `4e7ff422` | `fmax.2d v2, v1, v31` | NaN-propagating clamp `z_safe = max(z, -708.0)` |
-| `0x10000311c` | `4e618863` | `frintn.2d v3, v3` | Cody–Waite integer multiple $k = \text{rint}(z / \ln 2)$ |
-| `0x100003124` | `4ee4cc62` | `fmls.2d v2, v3, v4` | Exact range reduction $r = (z - k\ln 2_{\text{hi}}) - k\ln 2_{\text{lo}}$ |
-| `0x100003138` | `4e62cc04` | `fmla.2d v4, v0, v2` | Degree-13 Horner polynomial step (`<= 1 ULP` isolated) |
-| `0x1000033c0` | `4e70cc80` | `fmla.2d v0, v4, v16` | Weighted bootstrap AXPY accumulation |
+| `0x100002be8` | `1e63cc20` | `fcsel d0, d1, d3, gt` | Branchless heapsort child selection (`_heapsort_f64`) |
+| `0x100002ec4` | `4ddfcd9b` | `ld1r.2d { v27 }, [x12], #8` | Fused load-and-broadcast `data[j]` in 8-wide KDE |
+| `0x100002f10` | `6ee0c804` | `fcmge.2d v4, v0, #0.0` | Branchless `1 - u^2 >= 0` support mask (lanes 0–1) |
+| `0x100002f14` | `4e241c00` | `and.16b v0, v0, v4` | Zero outside compact support `[-1, 1]` |
+| `0x100002f30` | `6e60dc04` | `fmul.2d v4, v0, v0` | Triweight `(1 - u^2)^2` (4-way unrolled `v0..v3`) |
+| `0x100002f34` | `6e60dc80` | `fmul.2d v0, v4, v0` | Triweight `(1 - u^2)^3` |
+| `0x100002f50` | `4fdc1010` | `fmla.2d v16, v0, v28[0]` | Register-tiled indexed-lane FMA into `v16..v19` accumulators |
+| `0x1000031e8` | `4e69f401` | `fmax.2d v1, v0, v9` | NaN-propagating clamp `z_safe = max(z, -708.0)` (hoisted `v9`) |
+| `0x1000031f0` | `4e618842` | `frintn.2d v2, v2` | Cody–Waite integer multiple $k = \text{rint}(z / \ln 2)$ |
+| `0x1000031f4` | `4eebcc41` | `fmls.2d v1, v2, v11` | Exact range reduction $r = (z - k\ln 2_{\text{hi}}) - k\ln 2_{\text{lo}}$ |
+| `0x100003200` | `4e61cda3` | `fmla.2d v3, v13, v1` | Degree-13 Horner step (`<= 1 ULP`, 18 hoisted constants in `v8..v25`) |
+| `0x1000036c4` | `4e70cc80` | `fmla.2d v0, v4, v16` | Weighted bootstrap AXPY accumulation |
 
 ---
 
 ## Verified Parity & Matched-Workload Benchmarks
 
-- **Host:** Apple M5 (`arm64`, 10-core, `Apple clang version 21.0.0`, Python `3.11.15`, NumPy `2.4.2`, single-threaded BLAS pinned via `VECLIB_MAXIMUM_THREADS=1`).
+- **Host:** Apple M5 Max (`arm64`, 18-core, `Apple clang version 21.0.0`, Python `3.13.18`, NumPy `2.5.5`, single-threaded BLAS pinned via `VECLIB_MAXIMUM_THREADS=1`).
 - **Timer Boundary & Live `CNTFRQ_EL0`:** Identical compute-only `ISB` + `CNTVCT_EL0` timing boundary across `dist/gpv_arm64`, `build/gpv_c_simd` (`-O3 -mcpu=native -fno-fast-math` with `<arm_neon.h>` **and the identical vectorized 2-wide Cody–Waite polynomial `exp_neon_2d`** for apples-to-apples Gaussian comparison), and `build/gpv_c` (`-O3 -mcpu=native -fno-fast-math` with `libm exp()`). File I/O, input validation, and memory allocation (`SYS_mmap` / `malloc`) occur strictly **outside** the timer. Each binary reads its own live `CNTFRQ_EL0` for tick-to-ms conversion: macOS XNU exposes `24,000,000 Hz` (`41.67 ns`/tick) to `dist/gpv_arm64` (`LC_BUILD_VERSION 14.0` for broad macOS 14+ compatibility) and native `1,000,000,000 Hz` (`1.0 ns`/tick) to the Clang binaries (host SDK `27.3`); both frequencies are logged in `data/benchmark_results.json`.
 - **Methodology & True Relative Error:** 1 warmup + 7 interleaved trials (5 for `B = 10,000`) with rotated engine order per trial; medians reported below. **True Max Rel Err** is $\max_{|b|>10^{-12}} |a-b|/|b|$ (no `max(1, |b|)` floor), reported alongside **Density/SE Rel Err** (on small densities/SEs `g_bid, g_grid, f_grid, F_grid, v_se, f_se`) and **Max Abs Err**. Parity classes are computed dynamically (`Class A`: `B=0` true rel `< 1e-12`; `Class C`: seeded bootstrap density/SE rel `< 1e-11`, abs `< 1e-10`, overall rel `< 1e-8`; `benchmark.py` aborts on any `FAIL` or non-finite value).
 
 | Workload (USFS, $M=64$) | Raw ARM64 NEON (`dist/gpv_arm64`) | Clang NEON-C (`gpv_c_simd`, SIMD `exp`) | Clang Scalar-C (`gpv_c`, `libm exp`) | Python NumPy/SciPy | ARM64 vs NEON-C | ARM64 vs Scalar-C | ARM64 vs Python | True Max Rel Err (Density/SE; Abs) | Parity Class |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| `n3` Triweight, `B=0` | **0.09 ms** | 0.11 ms | 0.16 ms | 0.77 ms | 1.12× | 1.73× | 8.1× | `3.70e-14` (`2.71e-14`; `1.50e-11`) | **A** |
-| `n2` Triweight, `B=0` | **0.05 ms** | 0.05 ms | 0.08 ms | 0.54 ms | 1.06× | 1.54× | 10.6× | `3.30e-14` (`3.30e-14`; `1.86e-11`) | **A** |
-| `n3` Epanechnikov, `B=0` | 0.09 ms | **0.09 ms** | 0.15 ms | 0.69 ms | 1.00× | 1.72× | 7.8× | `2.23e-14` (`2.23e-14`; `1.64e-11`) | **A** |
-| `n3` Gaussian, `B=0` | 0.23 ms | **0.20 ms** | 0.28 ms | 1.13 ms | 0.89× | 1.26× | 5.0× | `9.76e-15` (`9.76e-15`; `1.46e-11`) | **A** |
-| `n3` Triweight, `B=5,000` | 85.31 ms (58.6k/s) | **80.29 ms (62.3k/s)** | 92.05 ms (54.3k/s) | 342.04 ms (14.6k/s) | 0.94× | 1.08× | 4.0× | `6.05e-13` (`2.71e-14`; `1.50e-11`) | **C** |
-| `n2` Triweight, `B=5,000` | 68.70 ms (72.8k/s) | **64.32 ms (77.7k/s)** | 71.86 ms (69.6k/s) | 293.88 ms (17.0k/s) | 0.94× | 1.05× | 4.3× | `8.39e-10`\* (`3.30e-14`; `1.86e-11`) | **C** |
-| `n3` Epanechnikov, `B=5,000` | 83.19 ms (60.1k/s) | **78.31 ms (63.8k/s)** | 90.42 ms (55.3k/s) | 330.98 ms (15.1k/s) | 0.94× | 1.09× | 4.0× | `1.14e-11` (`2.23e-14`; `1.64e-11`) | **C** |
-| `n3` Gaussian, `B=5,000` | 177.57 ms (28.2k/s) | **163.31 ms (30.6k/s)** | 222.04 ms (22.5k/s) | 532.31 ms (9.4k/s) | 0.92× | 1.25× | 3.0× | `4.24e-12` (`1.26e-14`; `1.46e-11`) | **C** |
-| `n3` Triweight, `B=10,000` | 189.61 ms (52.7k/s) | **173.14 ms (57.8k/s)** | 215.09 ms (46.5k/s) | 744.55 ms (13.4k/s) | 0.91× | 1.13× | 3.9× | `5.44e-13` (`2.71e-14`; `1.50e-11`) | **C** |
+| `n3` Triweight, `B=0` | **0.08 ms** | 0.10 ms | 0.16 ms | 0.80 ms | 1.14× | 1.91× | 9.6× | `3.70e-14` (`2.71e-14`; `1.50e-11`) | **A** |
+| `n2` Triweight, `B=0` | **0.04 ms** | 0.05 ms | 0.08 ms | 0.57 ms | 1.13× | 1.71× | 12.9× | `3.30e-14` (`3.30e-14`; `1.86e-11`) | **A** |
+| `n3` Epanechnikov, `B=0` | **0.08 ms** | 0.09 ms | 0.15 ms | 0.76 ms | 1.18× | 1.84× | 9.5× | `2.23e-14` (`2.23e-14`; `1.64e-11`) | **A** |
+| `n3` Gaussian, `B=0` | 0.21 ms | **0.20 ms** | 0.27 ms | 1.21 ms | 0.97× | 1.33× | 5.9× | `9.76e-15` (`9.76e-15`; `1.46e-11`) | **A** |
+| `n3` Triweight, `B=5,000` | 70.46 ms (71.0k/s) | **69.10 ms (72.4k/s)** | 89.68 ms (55.8k/s) | 360.39 ms (13.9k/s) | 0.98× | 1.27× | 5.1× | `6.05e-13` (`2.71e-14`; `1.50e-11`) | **C** |
+| `n2` Triweight, `B=5,000` | 55.44 ms (90.2k/s) | **55.17 ms (90.6k/s)** | 71.67 ms (69.8k/s) | 296.58 ms (16.9k/s) | 1.00× | 1.29× | 5.3× | `8.39e-10`\* (`3.30e-14`; `1.86e-11`) | **C** |
+| `n3` Epanechnikov, `B=5,000` | 69.26 ms (72.2k/s) | **69.07 ms (72.4k/s)** | 90.25 ms (55.4k/s) | 314.60 ms (15.9k/s) | 1.00× | 1.30× | 4.5× | `1.14e-11` (`2.23e-14`; `1.64e-11`) | **C** |
+| `n3` Gaussian, `B=5,000` | **121.77 ms (41.1k/s)** | 124.10 ms (40.3k/s) | 202.00 ms (24.8k/s) | 483.44 ms (10.3k/s) | 1.02× | 1.66× | 4.0× | `4.24e-12` (`1.26e-14`; `1.46e-11`) | **C** |
+| `n3` Triweight, `B=10,000` | 146.93 ms (68.1k/s) | **146.66 ms (68.2k/s)** | 191.20 ms (52.3k/s) | 688.60 ms (14.5k/s) | 1.00× | 1.30× | 4.7× | `5.44e-13` (`2.71e-14`; `1.50e-11`) | **C** |
 
 \*On `n2` Triweight `B=5,000`, `v_unif_lo = v_hat - c_{0.95} * se` crosses zero at grid index 47 (`554.197 - 554.192 = +0.00515`), amplifying a `4.32e-12` FP64 rounding difference into `8.39e-10` true relative error (identical `8.37e-10` in both Clang C binaries); true relative error on all densities and SEs is `3.30e-14`.
+
+### Lower-Tail Two-Sided Audit Receipt (Apple M5 Max, Dec 25, 2026)
+
+To close the one-sided audit caveat on lower-tail (`<0.95×`) repos, both `dist/gpv_arm64` and `build/gpv_c_simd` (`-O3 -mcpu=native -fno-fast-math`) were phase-profiled and disassembled side-by-side live on Apple M5 Max:
+
+- **Pre-fix live M5 Max baseline (`n3` Triweight, `B=5,000`):** `arm64_ms = 90.74 ms`, `fair_c_ms = 85.44 ms`, `prior_ratio = 0.9416×` (matching published `0.9412×`); `n3` Gaussian `B=5,000`: `164.38 ms` vs `149.30 ms` (`0.9083×`).
+- **`c_ffast_math_check`:** `CLEAN` — `build/gpv_c_simd` is compiled with `-O3 -mcpu=native -fno-fast-math`; disassembly (`otool -tvj`) confirms zero `-ffast-math`, zero approximate reciprocal (`frecpe`/`frsqrte`), and exact wall-clock agreement with live `CNTFRQ_EL0` (`24 MHz` vs `1,000 MHz`).
+- **`asm_handicap_found`:** `YES (Case B — symmetric codegen handicaps removed on both sides, 0.000e+00 bit-exact FP64 parity preserved)`:
+  1. **ARM64 `_heapsort_f64` (`+4.17 ms` at `B=5,000`, >100% of Triweight/Epanechnikov gap):** Hand-emitted assembly used two unpredictable 50/50 data-dependent `b.le` branches per sift-down step plus a redundant `a[cur]` reload, whereas Clang automatically if-converted both into `csel`. Converting `_heapsort_f64` to branchless `csel`/`fcsel` with register-kept `a[cur]` revealed a mirror C-side handicap (`gpv_c_simd.c` indexed `a[best]` without a scalar `best_val`, emitting 3 dependent reloads per sift step). Keeping `cur_val`/`best_val` in registers on both sides speeds up both engines by ~15% and brings Triweight/Epanechnikov to exact parity.
+  2. **ARM64 Gaussian `_emit_neon_exp_2d_inline` (`+4.27 ms` on Gaussian `B=5,000`):** Hand-emitted assembly reloaded all 19 128-bit constants via PC-relative `ldr q` + 13 redundant `mov.16b` + 3 loop-invariant branches inside every `j` iteration; hoisting all 18 constants into `v8..v25` outside the loop removed the handicap and exposed a mirror C-side handicap where Clang if-converted `if (out_cdf)` into 9 dead instructions (including a stack reload) inside the `out_cdf == NULL` Gaussian loop. Hoisting `!out_cdf && kid == 2` in both removes ~20–40 ms across both engines.
+  3. **ARM64 8-wide KDE (`+0.39–0.47 ms`):** Specialized Epanechnikov weighted/unweighted 8-wide loops (zero inner-loop branches) and replaced `ldr d + dup.2d` with `ld1r.2d` + indexed-lane `fmul.2d`/`fmla.2d` + `fcmge.2d #0.0`.
+- **Post-fix live M5 Max parity (`n3` Triweight, `B=5,000`):** `arm64_ms = 70.46 ms`, `fair_c_ms = 69.10 ms`, `live_ratio = 0.9807×` (`0.98×`); across all five `B >= 5,000` bootstrap workloads, `live_ratio` spans **`0.98×–1.02×`** (`n2` Triweight `1.00×`, `n3` Epanechnikov `1.00×`, `n3` Gaussian `1.02×`, `n3` Triweight `B=10,000` `1.00×`).
+- **`verdict`:** `PARITY_TIE` — once both assembly-side and mirror C-side codegen handicaps are eliminated under strict IEEE-754 `-fno-fast-math`, hand-emitted ARM64+NEON and Clang NEON-C tie within ±2% across every bootstrap workload (`0.98×–1.02×`).
 
 ---
 
 ## Scope, Limitations & Where We Lose
 
-- **Where Clang NEON-C beats raw ARM64 (~6–11% across bootstrap workloads & Gaussian `B=0`):** Once `gpv_c_simd.c` uses the same vectorized 2-wide Cody–Waite polynomial `exp_neon_2d`, Apple Clang 21 (`-O3 -mcpu=native`) beats hand-emitted `dist/gpv_arm64` on all five `B >= 5,000` bootstrap benchmarks (`0.91×–0.94×`) and on Gaussian `B=0` (`0.89×`), while tying Epanechnikov `B=0` (`1.00×`) and trailing slightly on Triweight `B=0` (`1.06×–1.12×`). We did not run hardware performance-counter profiling (`xctrace`/PMU) to isolate instruction-scheduling vs register-allocation contributions. Against Clang Scalar-C (`-O3 -mcpu=native` with `libm exp`), raw ARM64 wins across all 9 workloads (`1.05×–1.73×`, including `1.25×` on Gaussian `B=5,000`), and against single-threaded Python NumPy/SciPy by `3.0×–10.6×`.
+- **Matched ARM64+NEON vs Clang NEON-C (~±2% parity across all bootstrap workloads):** After removing both assembly-side handicaps (branching heapsort, unhoisted Gaussian `exp` literal loads, unspecialized Epanechnikov 8-wide loop) and mirror C-side handicaps (memory-reloading `a[best]` in heapsort, dead `out_cdf` work inside Gaussian KDE), `dist/gpv_arm64` and Apple Clang 21 (`-O3 -mcpu=native -fno-fast-math`) achieve strict parity (`0.98×–1.02×`) across all five `B >= 5,000` bootstrap benchmarks and `0.97×` on Gaussian `B=0`, while raw ARM64 leads `1.13×–1.18×` on sub-millisecond `B=0` compact-kernel passes. Against Clang Scalar-C (`-O3 -mcpu=native` with `libm exp`), raw ARM64 wins across all 9 workloads (`1.27×–1.91×`, including `1.66×` on Gaussian `B=5,000`), and against single-threaded Python NumPy/SciPy by `4.0×–12.9×`.
 - **Econometric Assumptions & Scope:** Implements symmetric Independent Private Values (IPV) with risk-neutral bidders, non-negative bids (`bids >= 0` enforced), seller's own valuation $v_0 = 0$, and non-binding reserve prices within each homogeneous bidder-count stratum (`I` fixed). It does not estimate risk aversion (Lu & Perrigne 2008), affiliated/common values (Haile, Hong & Shum 2003), or endogenous entry; observed lot heterogeneity is assumed already homogenised (as in CRAN `qdfauction`'s `timber` object).
 - **Bootstrap Inference Caveats:**
   - Bootstrap replications hold $(h_G, h_f)$ and the trimming window $[b_{\min}+\rho h_G, b_{\max}-\rho h_G]$ fixed at full-sample values (so the auction-contribution matrices $A_G, A_g$ are invariant across draws).
@@ -171,12 +186,12 @@ python3 scripts/benchmark.py && python3 scripts/plot_benchmark.py
 
 ## Pure ARM64+NEON vs. Rust / C (LLVM): Does It Make Sense Here?
 
-> **Empirical Verdict (gpv-silicon):** **No — Rust / C (LLVM) with explicit NEON intrinsics is strictly better here (`0.94×` vs matched NEON-C / LLVM).** Raw ARM64 wins 1.12× on B=0 single pass (0.09 vs 0.11 ms) but matched NEON-C leads 1.06× on B=5,000 bootstrap (80.3 vs 85.3 ms); Rust/C with NEON intrinsics gives equal or better speed + portability. Because Rust (`rustc -C opt-level=3 -C target-cpu=native` + `std::arch::aarch64`) shares the same LLVM AArch64 backend as Clang `-O3 -mcpu=native`, Rust/C delivers faster execution, compile-time safety, `x86_64`/Linux portability, and easy multi-core scaling without raw assembly maintenance.
+> **Empirical Verdict (gpv-silicon):** **No — Rust / C (LLVM) with explicit NEON intrinsics matches raw ARM64+NEON (`0.98×` on `n3` Triweight `B=5,000`; `0.98×–1.02×` across all 5 bootstrap workloads) with full portability.** Raw ARM64 leads `1.14×` on `B=0` single pass (`0.08` vs `0.10 ms`) and ties matched NEON-C on `B=5,000` bootstrap (`70.46` vs `69.10 ms`, `0.98×`; `121.77` vs `124.10 ms`, `1.02×` on Gaussian). Because Rust (`rustc -C opt-level=3 -C target-cpu=native` + `std::arch::aarch64`) shares the same LLVM AArch64 backend as Clang `-O3 -mcpu=native`, Rust/C delivers equal speed, compile-time safety, `x86_64`/Linux portability, and easy multi-core scaling without raw assembly maintenance.
 
 | Comparison Dimension | Raw ARM64+NEON (this binary) | Matched NEON-C / LLVM (`-O3 -mcpu=native`) | Scalar-C (`-O3` no-vec) | High-Level Baseline |
 | :--- | :--- | :--- | :--- | :--- |
-| **Primary Workload** (`USFS Timber Auctions n3 Triweight (B=5,000; B=0: 1.12×)`) | **`85.31 ms`** (`1.00×`) | `80.29 ms` (**`0.94×`**) | `92.05 ms` (`1.08×`) | 342.04 ms (`4.0×` vs Python NumPy/SciPy (8.1× at B=0)) |
-| **Binary Footprint & Imports** | **`16,630 B`**, `288` NEON/Q ops, **`0` libc/libm imports** | `50,680 B` (`clang`/LLVM; same backend as `rustc`) | ~`34–51 KiB` (`libm`) | Runtime + packages (`100+ MiB`) |
+| **Primary Workload** (`USFS Timber Auctions n3 Triweight (B=5,000; B=0: 1.14×)`) | **`70.46 ms`** (`1.00×`) | `69.10 ms` (**`0.98×`**) | `89.68 ms` (`1.27×`) | 360.39 ms (`5.1×` vs Python NumPy/SciPy; `9.6×` at B=0) |
+| **Binary Footprint & Imports** | **`16,630 B`**, `454` NEON/Q ops (`272` `.2d`), **`0` libc/libm imports** | `50,680 B` (`clang`/LLVM; same backend as `rustc`) | ~`34–51 KiB` (`libm`) | Runtime + packages (`100+ MiB`) |
 | **Portability, Safety & Multi-Core** | macOS Apple Silicon only; manual ABI/register/bounds audit; single-core | Cross-platform (`arm64`/`x86_64`), memory-safe in Rust, trivial `rayon`/`pthread` | Cross-platform; compiler-checked | Cross-platform; rapid prototyping |
 
 *Cross-suite context (66 dual-audited Apple Silicon repos, `n = 62` algorithm-matched NEON-C baselines):* median raw ARM64+NEON vs. matched LLVM NEON-C is **`1.005×`** (IQR `[0.925×, 1.113×]`, geomean `1.025×`; `9` clear wins `>= 1.20×`, `10` modest wins `1.10×–1.19×`, `23` ties `0.95×–1.09×`, `20` LLVM wins `< 0.95×`). Across the program, **85%–95% of the speedup over Python/Stata/SciPy comes from leaving interpreted runtimes, redesigning algorithms, and writing explicit 128-bit NEON vectorization** — all of which Rust or C captures with full portability; pure raw ARM64 machine code pays off selectively in tight register-pressure, bitmask, or branchless sequential microkernels.

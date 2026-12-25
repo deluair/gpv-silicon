@@ -38,36 +38,57 @@ static void heapsort_f64(double *a, uint64_t n) {
     if (n < 2) return;
     for (uint64_t i = n / 2; i > 0; --i) {
         uint64_t cur = i - 1;
+        double cur_val = a[cur];
         for (;;) {
             uint64_t left = (cur << 1) + 1;
             if (left >= n) break;
             uint64_t best = cur;
-            if (a[left] > a[best]) best = left;
+            double best_val = cur_val;
+            double lv = a[left];
+            if (lv > best_val) {
+                best = left;
+                best_val = lv;
+            }
             uint64_t right = left + 1;
-            if (right < n && a[right] > a[best]) best = right;
+            if (right < n) {
+                double rv = a[right];
+                if (rv > best_val) {
+                    best = right;
+                    best_val = rv;
+                }
+            }
             if (best == cur) break;
-            double tmp = a[cur];
-            a[cur] = a[best];
-            a[best] = tmp;
+            a[cur] = best_val;
+            a[best] = cur_val;
             cur = best;
         }
     }
     for (uint64_t end = n - 1; end > 0; --end) {
-        double tmp = a[0];
-        a[0] = a[end];
-        a[end] = tmp;
+        double cur_val = a[end];
+        a[end] = a[0];
+        a[0] = cur_val;
         uint64_t cur = 0;
         for (;;) {
             uint64_t left = (cur << 1) + 1;
             if (left >= end) break;
             uint64_t best = cur;
-            if (a[left] > a[best]) best = left;
+            double best_val = cur_val;
+            double lv = a[left];
+            if (lv > best_val) {
+                best = left;
+                best_val = lv;
+            }
             uint64_t right = left + 1;
-            if (right < end && a[right] > a[best]) best = right;
+            if (right < end) {
+                double rv = a[right];
+                if (rv > best_val) {
+                    best = right;
+                    best_val = rv;
+                }
+            }
             if (best == cur) break;
-            double t = a[cur];
-            a[cur] = a[best];
-            a[best] = t;
+            a[cur] = best_val;
+            a[best] = cur_val;
             cur = best;
         }
     }
@@ -224,6 +245,22 @@ static void kde_eval_neon(
             vst1q_f64(out_pdf + m + 2, a1);
             vst1q_f64(out_pdf + m + 4, a2);
             vst1q_f64(out_pdf + m + 6, a3);
+        }
+    }
+
+    if (!out_cdf && kid == 2) {
+        const float64x2_t v_nhalf = vdupq_n_f64(-0.5);
+        for (; m + 2 <= m_eval; m += 2) {
+            float64x2_t e0 = vld1q_f64(eval_pts + m);
+            float64x2_t acc_p = v_zero;
+            for (uint64_t j = 0; j < n_data; ++j) {
+                float64x2_t xj = vdupq_n_f64(data[j]);
+                float64x2_t wp = weights ? vmulq_f64(vdupq_n_f64(weights[j]), v_ps) : v_ps;
+                float64x2_t u = vmulq_f64(vsubq_f64(e0, xj), v_invh);
+                float64x2_t kv = exp_neon_2d(vmulq_f64(v_nhalf, vmulq_f64(u, u)));
+                acc_p = vfmaq_f64(acc_p, kv, wp);
+            }
+            vst1q_f64(out_pdf + m, acc_p);
         }
     }
 

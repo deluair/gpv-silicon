@@ -196,6 +196,9 @@ def _emit_check_finite_d(
 def _emit_heapsort_subroutine(asm: Arm64Asm) -> None:
     """In-place iterative O(n log n) heapsort of FP64 array: x0=ptr, x1=n.
 
+    Uses branchless csel/fcsel for the two 50/50 child comparisons per sift-down step
+    and keeps a[cur] in d3 across the swap (zero redundant reloads). Exact same binary
+    max-heap algorithm and swap sequence as gpv_c_simd.c.
     Preserves x19-x28, FP, LR. Clobbers x0-x15, d0-d3.
     """
     asm.label("_heapsort_f64")
@@ -207,33 +210,27 @@ def _emit_heapsort_subroutine(asm: Arm64Asm) -> None:
     asm.label("_hs_build_loop")
     asm.cbz(2, "_hs_extract_init")
     asm.sub_imm(2, 2, 1)  # x2 = root
-    # Sift down root=x2 in heap of size x1
     asm.mov(3, 2)  # x3 = cur
+    asm.ldr_d_reg_lsl3(3, 0, 3)  # d3 = a[cur]
     asm.label("_hs_b_sift")
     asm.lsl_imm(4, 3, 1)
     asm.add_imm(4, 4, 1)  # x4 = left = 2*cur + 1
     asm.cmp(4, 1)
     asm.b_cond("hs", "_hs_build_loop")
-    asm.mov(5, 3)  # x5 = best = cur
-    asm.ldr_d_reg_lsl3(0, 0, 5)  # d0 = a[best]
     asm.ldr_d_reg_lsl3(1, 0, 4)  # d1 = a[left]
-    asm.fcmp_d(1, 0)
-    asm.b_cond("le", "_hs_b_chk_r")
-    asm.mov(5, 4)
-    asm.fmov_d(0, 1)
-    asm.label("_hs_b_chk_r")
+    asm.fcmp_d(1, 3)
+    asm.csel(5, 4, 3, "gt")  # x5 = best = (a[left] > a[cur]) ? left : cur
+    asm.fcsel_d(0, 1, 3, "gt")  # d0 = a[best]
     asm.add_imm(6, 4, 1)  # x6 = right = left + 1
     asm.cmp(6, 1)
     asm.b_cond("hs", "_hs_b_swap_chk")
     asm.ldr_d_reg_lsl3(2, 0, 6)  # d2 = a[right]
     asm.fcmp_d(2, 0)
-    asm.b_cond("le", "_hs_b_swap_chk")
-    asm.mov(5, 6)
-    asm.fmov_d(0, 2)
+    asm.csel(5, 6, 5, "gt")  # best = (a[right] > a[best]) ? right : best
+    asm.fcsel_d(0, 2, 0, "gt")  # d0 = a[best]
     asm.label("_hs_b_swap_chk")
     asm.cmp(5, 3)
     asm.b_cond("eq", "_hs_build_loop")
-    asm.ldr_d_reg_lsl3(3, 0, 3)  # d3 = a[cur]
     asm.str_d_reg_lsl3(0, 0, 3)  # a[cur] = a[best]
     asm.str_d_reg_lsl3(3, 0, 5)  # a[best] = old a[cur]
     asm.mov(3, 5)
@@ -244,10 +241,10 @@ def _emit_heapsort_subroutine(asm: Arm64Asm) -> None:
     asm.sub_imm(7, 1, 1)  # x7 = end
     asm.label("_hs_ext_loop")
     asm.cbz(7, "_hs_ret")
-    # Swap a[0] and a[end]
+    # Swap a[0] and a[end], keeping sifted value a[end] in d3
     asm.ldr_d(0, 0, 0)
-    asm.ldr_d_reg_lsl3(1, 0, 7)
-    asm.str_d(1, 0, 0)
+    asm.ldr_d_reg_lsl3(3, 0, 7)
+    asm.str_d(3, 0, 0)
     asm.str_d_reg_lsl3(0, 0, 7)
     # Sift down 0 in heap of size x7
     asm.movz(3, 0)  # cur = 0
@@ -256,26 +253,20 @@ def _emit_heapsort_subroutine(asm: Arm64Asm) -> None:
     asm.add_imm(4, 4, 1)  # left = 2*cur + 1
     asm.cmp(4, 7)
     asm.b_cond("hs", "_hs_ext_next")
-    asm.mov(5, 3)
-    asm.ldr_d_reg_lsl3(0, 0, 5)
-    asm.ldr_d_reg_lsl3(1, 0, 4)
-    asm.fcmp_d(1, 0)
-    asm.b_cond("le", "_hs_e_chk_r")
-    asm.mov(5, 4)
-    asm.fmov_d(0, 1)
-    asm.label("_hs_e_chk_r")
+    asm.ldr_d_reg_lsl3(1, 0, 4)  # d1 = a[left]
+    asm.fcmp_d(1, 3)
+    asm.csel(5, 4, 3, "gt")
+    asm.fcsel_d(0, 1, 3, "gt")
     asm.add_imm(6, 4, 1)
     asm.cmp(6, 7)
     asm.b_cond("hs", "_hs_e_swap_chk")
-    asm.ldr_d_reg_lsl3(2, 0, 6)
+    asm.ldr_d_reg_lsl3(2, 0, 6)  # d2 = a[right]
     asm.fcmp_d(2, 0)
-    asm.b_cond("le", "_hs_e_swap_chk")
-    asm.mov(5, 6)
-    asm.fmov_d(0, 2)
+    asm.csel(5, 6, 5, "gt")
+    asm.fcsel_d(0, 2, 0, "gt")
     asm.label("_hs_e_swap_chk")
     asm.cmp(5, 3)
     asm.b_cond("eq", "_hs_ext_next")
-    asm.ldr_d_reg_lsl3(3, 0, 3)
     asm.str_d_reg_lsl3(0, 0, 3)
     asm.str_d_reg_lsl3(3, 0, 5)
     asm.mov(3, 5)
@@ -542,14 +533,15 @@ def _emit_kde_grid8_subroutine(asm: Arm64Asm) -> None:
 
     asm.movz(9, 0)  # x9 = m index
 
-    # Fast 8-wide register-tiled path ONLY when kernel_id in {0, 1} AND out_cdf == 0
-    # (This is the hot Stage-2 bootstrap inner loop!)
+    # Fast paths when out_cdf == 0:
+    #   - kernel_id in {0, 1}: 8-wide (4x NEON .2d) register-tiled Triweight/Epanechnikov
+    #   - kernel_id == 2: hoisted-constant 2-wide Gaussian (all 18 exp constants in v8..v25)
     asm.cbnz(6, "_kgn_loop2")
     asm.cmp_imm(7, 2)
-    asm.b_cond("eq", "_kgn_loop2")
+    asm.b_cond("eq", "_kgn_gau_fast")
 
     # ---------------- 8-wide (4x NEON .2d) Register-Tiled Loop for Triweight/Epanechnikov ----------------
-    # Hoist kernel_id (0 vs 1) and weights (NULL vs non-NULL) checks OUTSIDE the hot j loop!
+    # Specializes all 4 combinations (Triweight/Epanechnikov x weighted/unit) with ld1r.2d + indexed lane ops.
     asm.label("_kgn_loop8")
     asm.add_imm(10, 9, 8)
     asm.cmp(10, 1)
@@ -564,127 +556,98 @@ def _emit_kde_grid8_subroutine(asm: Arm64Asm) -> None:
     asm.eor_v16b(17, 17, 17)
     asm.eor_v16b(18, 18, 18)
     asm.eor_v16b(19, 19, 19)
+    asm.cbz(3, "_kgn8_store")
 
-    # Specialized branch-free inner loop for weighted Triweight (hottest bootstrap path: kernel_id==0 && w!=0)
-    asm.cbnz(7, "_kgn8_gen_init")
-    asm.cbz(4, "_kgn8_gen_init")
-
+    asm.cbz(4, "_kgn8_unit_dispatch")
     asm.mov(12, 2)  # ptr_x = data_ptr
     asm.mov(13, 4)  # ptr_w = weights_ptr
     asm.mov(14, 3)  # rem = N_data
+    asm.cbnz(7, "_kgn8_epa_w_j")
+
+    # Weighted Triweight (41 instructions, zero inner-loop branches)
     asm.label("_kgn8_tri_w_j")
-    asm.cbz(14, "_kgn8_store")
-    asm.ldr_d_post(27, 12, 8)
+    asm.ld1r_2d_post(27, 12)
     asm.ldr_d_post(28, 13, 8)
-    asm.dup_2d_elem0(27, 27)
-    asm.dup_2d_elem0(28, 28)
-    asm.fmul_2d(28, 28, 25)
-    asm.fsub_2d(0, 20, 27)
-    asm.fsub_2d(1, 21, 27)
-    asm.fsub_2d(2, 22, 27)
-    asm.fsub_2d(3, 23, 27)
-    asm.fmul_2d(0, 0, 24)
-    asm.fmul_2d(1, 1, 24)
-    asm.fmul_2d(2, 2, 24)
-    asm.fmul_2d(3, 3, 24)
-    asm.fmul_2d(0, 0, 0)
-    asm.fmul_2d(1, 1, 1)
-    asm.fmul_2d(2, 2, 2)
-    asm.fmul_2d(3, 3, 3)
-    asm.fsub_2d(0, 29, 0)
-    asm.fsub_2d(1, 29, 1)
-    asm.fsub_2d(2, 29, 2)
-    asm.fsub_2d(3, 29, 3)
-    asm.fcmge_2d(4, 0, 30)
-    asm.fcmge_2d(5, 1, 30)
-    asm.fcmge_2d(6, 2, 30)
-    asm.fcmge_2d(7, 3, 30)
-    asm.and_v16b(0, 0, 4)
-    asm.and_v16b(1, 1, 5)
-    asm.and_v16b(2, 2, 6)
-    asm.and_v16b(3, 3, 7)
-    asm.fmul_2d(4, 0, 0)
-    asm.fmul_2d(5, 1, 1)
-    asm.fmul_2d(6, 2, 2)
-    asm.fmul_2d(7, 3, 3)
-    asm.fmul_2d(0, 4, 0)
-    asm.fmul_2d(1, 5, 1)
-    asm.fmul_2d(2, 6, 2)
-    asm.fmul_2d(3, 7, 3)
-    asm.fmla_2d(16, 0, 28)
-    asm.fmla_2d(17, 1, 28)
-    asm.fmla_2d(18, 2, 28)
-    asm.fmla_2d(19, 3, 28)
+    asm.fmul_d(28, 28, 25)
+    for vi, ei in [(0, 20), (1, 21), (2, 22), (3, 23)]:
+        asm.fsub_2d(vi, ei, 27)
+        asm.fmul_2d_elem0(vi, vi, 24)
+    for vi in (0, 1, 2, 3):
+        asm.fmul_2d(vi, vi, vi)
+        asm.fsub_2d(vi, 29, vi)
+    for vi, mi in [(0, 4), (1, 5), (2, 6), (3, 7)]:
+        asm.fcmge_2d_zero(mi, vi)
+        asm.and_v16b(vi, vi, mi)
+    for vi, mi in [(0, 4), (1, 5), (2, 6), (3, 7)]:
+        asm.fmul_2d(mi, vi, vi)
+        asm.fmul_2d(vi, mi, vi)
+    for ai, vi in [(16, 0), (17, 1), (18, 2), (19, 3)]:
+        asm.fmla_2d_elem0(ai, vi, 28)
     asm.subs_imm(14, 14, 1)
     asm.b_cond("ne", "_kgn8_tri_w_j")
     asm.b("_kgn8_store")
 
-    asm.label("_kgn8_gen_init")
-    asm.movz(12, 0)  # j = 0
-    asm.label("_kgn8_j")
-    asm.cmp(12, 3)
-    asm.b_cond("hs", "_kgn8_store")
-    asm.ldr_d_reg_lsl3(27, 2, 12)  # d27 = data[j]
-    asm.dup_2d_elem0(27, 27)  # v27 = data[j]
-    # Weight w_j * total_pdf_scale in v28
-    asm.cbz(4, "_kgn8_unit_w")
-    asm.ldr_d_reg_lsl3(28, 4, 12)
-    asm.dup_2d_elem0(28, 28)
-    asm.fmul_2d(28, 28, 25)
-    asm.b("_kgn8_have_w")
-    asm.label("_kgn8_unit_w")
-    asm.orr_v16b(28, 25, 25)
-    asm.label("_kgn8_have_w")
+    # Weighted Epanechnikov (33 instructions, zero inner-loop branches)
+    asm.label("_kgn8_epa_w_j")
+    asm.ld1r_2d_post(27, 12)
+    asm.ldr_d_post(28, 13, 8)
+    asm.fmul_d(28, 28, 25)
+    for vi, ei in [(0, 20), (1, 21), (2, 22), (3, 23)]:
+        asm.fsub_2d(vi, ei, 27)
+        asm.fmul_2d_elem0(vi, vi, 24)
+    for vi in (0, 1, 2, 3):
+        asm.fmul_2d(vi, vi, vi)
+        asm.fsub_2d(vi, 29, vi)
+    for vi, mi in [(0, 4), (1, 5), (2, 6), (3, 7)]:
+        asm.fcmge_2d_zero(mi, vi)
+        asm.and_v16b(vi, vi, mi)
+    for ai, vi in [(16, 0), (17, 1), (18, 2), (19, 3)]:
+        asm.fmla_2d_elem0(ai, vi, 28)
+    asm.subs_imm(14, 14, 1)
+    asm.b_cond("ne", "_kgn8_epa_w_j")
+    asm.b("_kgn8_store")
 
-    # Compute u = (eval - x_j) * inv_h for all 4 vectors -> v0..v3
-    asm.fsub_2d(0, 20, 27)
-    asm.fsub_2d(1, 21, 27)
-    asm.fsub_2d(2, 22, 27)
-    asm.fsub_2d(3, 23, 27)
-    asm.fmul_2d(0, 0, 24)
-    asm.fmul_2d(1, 1, 24)
-    asm.fmul_2d(2, 2, 24)
-    asm.fmul_2d(3, 3, 24)
-    # u^2
-    asm.fmul_2d(0, 0, 0)
-    asm.fmul_2d(1, 1, 1)
-    asm.fmul_2d(2, 2, 2)
-    asm.fmul_2d(3, 3, 3)
-    # 1 - u^2
-    asm.fsub_2d(0, 29, 0)
-    asm.fsub_2d(1, 29, 1)
-    asm.fsub_2d(2, 29, 2)
-    asm.fsub_2d(3, 29, 3)
-    # Clamp negative to 0 via fcmge(1-u^2, 0) & and_v16b (NaN-safe, zero branch!)
-    asm.fcmge_2d(4, 0, 30)
-    asm.fcmge_2d(5, 1, 30)
-    asm.fcmge_2d(6, 2, 30)
-    asm.fcmge_2d(7, 3, 30)
-    asm.and_v16b(0, 0, 4)
-    asm.and_v16b(1, 1, 5)
-    asm.and_v16b(2, 2, 6)
-    asm.and_v16b(3, 3, 7)
+    # Unit-weight dispatch (B=0 Stage-2 Triweight & Epanechnikov)
+    asm.label("_kgn8_unit_dispatch")
+    asm.mov(12, 2)
+    asm.mov(14, 3)
+    asm.cbnz(7, "_kgn8_epa_u_j")
 
-    # If Epanechnikov (kernel_id == 1), skip cubing!
-    asm.cbnz(7, "_kgn8_fma")
-    # Triweight: t^3 = (t*t)*t
-    asm.fmul_2d(4, 0, 0)
-    asm.fmul_2d(5, 1, 1)
-    asm.fmul_2d(6, 2, 2)
-    asm.fmul_2d(7, 3, 3)
-    asm.fmul_2d(0, 4, 0)
-    asm.fmul_2d(1, 5, 1)
-    asm.fmul_2d(2, 6, 2)
-    asm.fmul_2d(3, 7, 3)
+    asm.label("_kgn8_tri_u_j")
+    asm.ld1r_2d_post(27, 12)
+    for vi, ei in [(0, 20), (1, 21), (2, 22), (3, 23)]:
+        asm.fsub_2d(vi, ei, 27)
+        asm.fmul_2d_elem0(vi, vi, 24)
+    for vi in (0, 1, 2, 3):
+        asm.fmul_2d(vi, vi, vi)
+        asm.fsub_2d(vi, 29, vi)
+    for vi, mi in [(0, 4), (1, 5), (2, 6), (3, 7)]:
+        asm.fcmge_2d_zero(mi, vi)
+        asm.and_v16b(vi, vi, mi)
+    for vi, mi in [(0, 4), (1, 5), (2, 6), (3, 7)]:
+        asm.fmul_2d(mi, vi, vi)
+        asm.fmul_2d(vi, mi, vi)
+    for ai, vi in [(16, 0), (17, 1), (18, 2), (19, 3)]:
+        asm.fmla_2d_elem0(ai, vi, 25)
+    asm.subs_imm(14, 14, 1)
+    asm.b_cond("ne", "_kgn8_tri_u_j")
+    asm.b("_kgn8_store")
 
-    asm.label("_kgn8_fma")
-    asm.fmla_2d(16, 0, 28)
-    asm.fmla_2d(17, 1, 28)
-    asm.fmla_2d(18, 2, 28)
-    asm.fmla_2d(19, 3, 28)
-
-    asm.add_imm(12, 12, 1)
-    asm.b("_kgn8_j")
+    asm.label("_kgn8_epa_u_j")
+    asm.ld1r_2d_post(27, 12)
+    for vi, ei in [(0, 20), (1, 21), (2, 22), (3, 23)]:
+        asm.fsub_2d(vi, ei, 27)
+        asm.fmul_2d_elem0(vi, vi, 24)
+    for vi in (0, 1, 2, 3):
+        asm.fmul_2d(vi, vi, vi)
+        asm.fsub_2d(vi, 29, vi)
+    for vi, mi in [(0, 4), (1, 5), (2, 6), (3, 7)]:
+        asm.fcmge_2d_zero(mi, vi)
+        asm.and_v16b(vi, vi, mi)
+    for ai, vi in [(16, 0), (17, 1), (18, 2), (19, 3)]:
+        asm.fmla_2d_elem0(ai, vi, 25)
+    asm.subs_imm(14, 14, 1)
+    asm.b_cond("ne", "_kgn8_epa_u_j")
 
     asm.label("_kgn8_store")
     asm.add(11, 5, 9, shift_lsl=3)
@@ -692,6 +655,134 @@ def _emit_kde_grid8_subroutine(asm: Arm64Asm) -> None:
     asm.stp_q(18, 19, 11, 32)
     asm.add_imm(9, 9, 8)
     asm.b("_kgn_loop8")
+
+    # ---------------- Fast Hoisted-Constant 2-Wide Gaussian KDE (out_cdf == 0) ----------------
+    # Saves callee-saved d8..d15 on stack, hoists all 18 Cody-Waite + Horner constants into v8..v25 once!
+    asm.label("_kgn_gau_fast")
+    asm.add_imm(10, 9, 2)
+    asm.cmp(10, 1)
+    asm.b_cond("hi", "_kgn_tail1")
+    asm.sub_imm(SP, SP, 64)
+    asm.stp_d(8, 9, SP, 0)
+    asm.stp_d(10, 11, SP, 16)
+    asm.stp_d(12, 13, SP, 32)
+    asm.stp_d(14, 15, SP, 48)
+    asm.orr_v16b(27, 24, 24)  # v27 = inv_h
+    asm.orr_v16b(28, 25, 25)  # v28 = total_pdf_scale
+    for reg, cname in [
+        (8, "v_neg_half"),
+        (9, "v_neg708"),
+        (10, "v_inv_ln2"),
+        (11, "v_ln2_hi"),
+        (12, "v_ln2_lo"),
+        (13, "v_exp_c13"),
+        (14, "v_exp_c12"),
+        (15, "v_exp_c11"),
+        (16, "v_exp_c10"),
+        (17, "v_exp_c9"),
+        (18, "v_exp_c8"),
+        (19, "v_exp_c7"),
+        (20, "v_exp_c6"),
+        (21, "v_exp_c5"),
+        (22, "v_exp_c4"),
+        (23, "v_exp_c3"),
+        (24, "v_exp_c2"),
+        (25, "v_one"),  # 1.0 == (1023 << 52) in IEEE-754 bits!
+    ]:
+        asm.ldr_q_lit(reg, cname)
+
+    asm.label("_kgau_m_loop")
+    asm.add_imm(10, 9, 2)
+    asm.cmp(10, 1)
+    asm.b_cond("hi", "_kgau_done")
+    asm.add(11, 0, 9, shift_lsl=3)
+    asm.ldr_q(29, 11, 0)  # v29 = eval[m..m+1]
+    asm.eor_v16b(30, 30, 30)  # v30 = pdf_acc
+    asm.cbz(3, "_kgau_store")
+    asm.mov(12, 2)  # ptr_x
+    asm.mov(13, 4)  # ptr_w
+    asm.mov(14, 3)  # rem = N_data
+    asm.cbz(4, "_kgau_u_j")
+
+    # Weighted Gaussian inner loop (zero branches, zero rodata literal loads!)
+    asm.label("_kgau_w_j")
+    asm.ld1r_2d_post(31, 12)
+    asm.ldr_d_post(7, 13, 8)
+    asm.fmul_d(7, 7, 28)  # d7 = w_j * total_pdf_scale
+    asm.fsub_2d(0, 29, 31)
+    asm.fmul_2d_elem0(0, 0, 27)
+    asm.fmul_2d(0, 0, 0)
+    asm.fmul_2d(0, 0, 8)  # v0 = z = -0.5 * u^2
+    asm.fmax_2d(1, 0, 9)  # v1 = z_safe = max(z, -708.0)
+    asm.fmul_2d(2, 1, 10)
+    asm.frintn_2d(2, 2)  # v2 = k
+    asm.fmls_2d(1, 2, 11)  # r = z_safe - k * ln2_hi
+    asm.fmls_2d(1, 2, 12)  # r -= k * ln2_lo
+    asm.orr_v16b(3, 14, 14)
+    asm.fmla_2d(3, 13, 1)  # v3 = c12 + c13 * r
+    for idx, reg in enumerate([15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 25]):
+        dst = 4 if (idx % 2 == 0) else 3
+        prev = 3 if (idx % 2 == 0) else 4
+        asm.orr_v16b(dst, reg, reg)
+        asm.fmla_2d(dst, prev, 1)
+    # Final P(r) is in v3 (idx=11 -> dst=3); 2^k = (int64(k) << 52) + bits(1.0)
+    asm.fcvtzs_2d(2, 2)
+    asm.shl_2d(2, 2, 52)
+    asm.add_2d(2, 2, 25)
+    asm.fmul_2d(3, 3, 2)
+    asm.fcmge_2d(5, 0, 9)
+    asm.and_v16b(3, 3, 5)
+    asm.fmla_2d_elem0(30, 3, 7)
+    asm.subs_imm(14, 14, 1)
+    asm.b_cond("ne", "_kgau_w_j")
+    asm.b("_kgau_store")
+
+    # Unit-weight Gaussian inner loop (B=0 Stage-2)
+    asm.label("_kgau_u_j")
+    asm.ld1r_2d_post(31, 12)
+    asm.fsub_2d(0, 29, 31)
+    asm.fmul_2d_elem0(0, 0, 27)
+    asm.fmul_2d(0, 0, 0)
+    asm.fmul_2d(0, 0, 8)
+    asm.fmax_2d(1, 0, 9)
+    asm.fmul_2d(2, 1, 10)
+    asm.frintn_2d(2, 2)
+    asm.fmls_2d(1, 2, 11)
+    asm.fmls_2d(1, 2, 12)
+    asm.orr_v16b(3, 14, 14)
+    asm.fmla_2d(3, 13, 1)
+    for idx, reg in enumerate([15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 25]):
+        dst = 4 if (idx % 2 == 0) else 3
+        prev = 3 if (idx % 2 == 0) else 4
+        asm.orr_v16b(dst, reg, reg)
+        asm.fmla_2d(dst, prev, 1)
+    asm.fcvtzs_2d(2, 2)
+    asm.shl_2d(2, 2, 52)
+    asm.add_2d(2, 2, 25)
+    asm.fmul_2d(3, 3, 2)
+    asm.fcmge_2d(5, 0, 9)
+    asm.and_v16b(3, 3, 5)
+    asm.fmla_2d_elem0(30, 3, 28)
+    asm.subs_imm(14, 14, 1)
+    asm.b_cond("ne", "_kgau_u_j")
+
+    asm.label("_kgau_store")
+    asm.add(11, 5, 9, shift_lsl=3)
+    asm.str_q(30, 11, 0)
+    asm.add_imm(9, 9, 2)
+    asm.b("_kgau_m_loop")
+
+    asm.label("_kgau_done")
+    asm.orr_v16b(24, 27, 27)
+    asm.orr_v16b(25, 28, 28)
+    asm.ldr_q_lit(29, "v_one")
+    asm.ldr_q_lit(30, "v_zero")
+    asm.ldp_d(8, 9, SP, 0)
+    asm.ldp_d(10, 11, SP, 16)
+    asm.ldp_d(12, 13, SP, 32)
+    asm.ldp_d(14, 15, SP, 48)
+    asm.add_imm(SP, SP, 64)
+    asm.b("_kgn_tail1")
 
     # ---------------- General 2-wide NEON Loop (all 3 kernels + optional CDF) ----------------
     asm.label("_kgn_loop2")
