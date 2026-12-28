@@ -124,11 +124,16 @@ class Arm64Asm:
                     self.movk(rd, c, idx * 16)
 
     def mov(self, rd: int, rm: int) -> None:
-        """64-bit register move (ORR Xd, XZR, Xm; or ADD Xd, Xm, #0 if SP involved)."""
-        if rd == SP or rm == SP:
-            self.add_imm(rd, rm, 0)
-        else:
-            self.emit(0xAA0003E0 | (_check_reg(rm) << 16) | _check_reg(rd))
+        """64-bit GP register move (ORR Xd, XZR, Xm). Rejects reg 31 (SP/XZR alias)."""
+        if rd == 31 or rm == 31:
+            raise ValueError("Register 31 aliases SP/XZR; use mov_sp() for SP transfers or movz(rd, 0) for zero")
+        self.emit(0xAA0003E0 | (_check_reg(rm, allow_31=False) << 16) | _check_reg(rd, allow_31=False))
+
+    def mov_sp(self, rd: int, rm: int) -> None:
+        """Explicit 64-bit move involving SP (ADD Xd|SP, Xm|SP, #0)."""
+        if rd != SP and rm != SP:
+            raise ValueError("mov_sp() requires rd == SP or rm == SP; use mov() for GP registers")
+        self.add_imm(rd, rm, 0)
 
     # ---------------- Integer ALU & Shifts ----------------
 

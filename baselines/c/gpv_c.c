@@ -8,17 +8,31 @@
  * Compile: clang -O3 -mcpu=native -fno-fast-math -o build/gpv_c baselines/c/gpv_c.c -lm
  */
 
+#if !defined(__aarch64__) && !defined(_WIN32)
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <time.h>
+#elif !defined(__aarch64__) && defined(_WIN32)
+#include <windows.h>
+#endif
+
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 #define GPV_MAGIC 0x0000000031565047ULL
 #define GPV_VERSION 1ULL
 #define IN_HDR_BYTES 128
 #define OUT_HDR_BYTES 256
 
+#if defined(__aarch64__) && !defined(_MSC_VER)
 static inline uint64_t read_cntvct(void) {
     uint64_t v;
     __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(v) :: "memory");
@@ -30,6 +44,29 @@ static inline uint64_t read_cntfrq(void) {
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v));
     return v;
 }
+#elif defined(_WIN32)
+static inline uint64_t read_cntvct(void) {
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return (uint64_t)c.QuadPart;
+}
+
+static inline uint64_t read_cntfrq(void) {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return (uint64_t)f.QuadPart;
+}
+#else
+static inline uint64_t read_cntvct(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static inline uint64_t read_cntfrq(void) {
+    return 1000000000ULL;
+}
+#endif
 
 static void heapsort_f64(double *a, uint64_t n) {
     if (n < 2) return;
@@ -267,7 +304,7 @@ int main(int argc, char **argv) {
     const double inv_Im1 = 1.0 / (double)(I - 1);
     double h_G = silverman_bw(bids, N, kid, sort_tmp);
     if (h_G_ovr > 0.0) h_G = h_G_ovr;
-    if (h_G <= 1e-15) return 7;
+    if (!isfinite(h_G) || h_G <= 1e-15) return 7;
     double inv_h_G = 1.0 / h_G;
     double b_min = sort_tmp[0];
     double b_max = sort_tmp[N - 1];

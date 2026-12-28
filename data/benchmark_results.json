@@ -21,7 +21,7 @@
   "binary": {
     "path": "dist/gpv_arm64",
     "total_bytes": 16630,
-    "instruction_count": 2540,
+    "instruction_count": 2552,
     "neon_2d_opcodes": 272,
     "svc_syscalls": 35
   },

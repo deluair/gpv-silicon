@@ -444,7 +444,7 @@ def _myerson_cutoff_sensitivity(bids: np.ndarray, kernel_id: int = 0) -> list[di
                     {
                         "M": M,
                         "quantile_cutoff": q,
-                        "label": "q100 (full trimmed)" if q == 1.0 else f"q{int(round(q * 100))}",
+                        "label": "q100 (full trimmed)" if q == 1.0 else f"q{round(q * 100)}",
                         "v_grid_hi": round(v_hi, 6),
                         "grid_step_dv": round(float(vg[1] - vg[0]), 6),
                         "f_cdf_mass": round(mass, 6),
@@ -498,6 +498,29 @@ def _myerson_bootstrap_uncertainty(
     g_r_trim = W @ A_g_trim
     W_trim = W[:, trim_auc]
 
+    def _myerson_summary(f_vals: np.ndarray) -> tuple[float, float, float, float] | None:
+        F_raw = integrate.cumulative_trapezoid(f_vals, val_grid, initial=0.0)
+        mass = float(F_raw[-1])
+        if not math.isfinite(mass) or mass <= 1e-15:
+            return None
+        F_r = F_raw / mass
+        fn_r = f_vals / mass
+        integ = I * (I - 1) * val_grid * (F_r ** (I - 2)) * (1.0 - F_r) * fn_r
+        tail = np.zeros(n_grid, dtype=np.float64)
+        for m in range(n_grid - 2, -1, -1):
+            tail[m] = tail[m + 1] + 0.5 * dv * (integ[m] + integ[m + 1])
+        rev = I * val_grid * (F_r ** (I - 1)) * (1.0 - F_r) + tail
+        if not np.all(np.isfinite(rev)) or rev[0] <= 0.0:
+            return None
+        bm = int(np.argmax(rev))
+        return float(rev[0]), float(val_grid[bm]), float(rev[bm]), float(100.0 * (rev[bm] - rev[0]) / rev[0])
+
+    f_full = _kernel_eval((val_grid[:, None] - trim_v[None, :]) / h_f, kernel_id).sum(axis=1) / (N_trim * h_f)
+    full_point = _myerson_summary(f_full)
+    if full_point is None:
+        raise ValueError("Degenerate full-sample Myerson revenue curve")
+    r0_full, rs_full, rr_full, dg_full = full_point
+
     empty_trim_draws = 0
     r0_b = np.zeros(n_boot, dtype=np.float64)
     rs_b = np.zeros(n_boot, dtype=np.float64)
@@ -508,26 +531,19 @@ def _myerson_bootstrap_uncertainty(
         act = (W_trim[r] > 0.0) & (g_r_trim[r] > 1e-15)
         if not np.any(act):
             empty_trim_draws += 1
+            r0_b[r], rs_b[r], rr_b[r], dg_b[r] = r0_full, rs_full, rr_full, dg_full
             continue
         w_a = W_trim[r, act]
         b_a = trim_b[act]
         v_a = b_a + G_r_trim[r, act] / ((I - 1) * g_r_trim[r, act])
         W_T = float(w_a.sum())
         f_r = (_kernel_eval((val_grid[:, None] - v_a[None, :]) / h_f, kernel_id) @ w_a) / (W_T * h_f)
-        F_raw = integrate.cumulative_trapezoid(f_r, val_grid, initial=0.0)
-        mass = float(F_raw[-1])
-        F_r = F_raw / mass
-        fn_r = f_r / mass
-        integ = I * (I - 1) * val_grid * (F_r ** (I - 2)) * (1.0 - F_r) * fn_r
-        tail = np.zeros(n_grid, dtype=np.float64)
-        for m in range(n_grid - 2, -1, -1):
-            tail[m] = tail[m + 1] + 0.5 * dv * (integ[m] + integ[m + 1])
-        rev = I * val_grid * (F_r ** (I - 1)) * (1.0 - F_r) + tail
-        bm = int(np.argmax(rev))
-        r0_b[r] = rev[0]
-        rs_b[r] = val_grid[bm]
-        rr_b[r] = rev[bm]
-        dg_b[r] = 100.0 * (rev[bm] - rev[0]) / rev[0]
+        draw_point = _myerson_summary(f_r)
+        if draw_point is None:
+            empty_trim_draws += 1
+            r0_b[r], rs_b[r], rr_b[r], dg_b[r] = r0_full, rs_full, rr_full, dg_full
+            continue
+        r0_b[r], rs_b[r], rr_b[r], dg_b[r] = draw_point
 
     def _summ(arr: np.ndarray) -> dict[str, float]:
         lo, hi = np.quantile(arr, [0.025, 0.975], method="linear")

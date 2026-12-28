@@ -1274,10 +1274,11 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.ldr(10, 19, S_N_PAD)
     asm.lsl_imm(10, 10, 4)
     _bump_size(10)
-    # v_boot, f_boot: 2 * M * B * 8
+    # v_boot, f_boot: 2 separate 16-byte aligned allocations of M * B * 8 (matches Pass 2 for odd M * odd B)
     asm.mul(10, 25, 26)
-    asm.lsl_imm(10, 10, 4)
+    asm.lsl_imm(10, 10, 3)
     _bump_size(10)
+    asm.add(28, 28, 10)
     # shade_boot, markup_boot, sup_t_v, sup_t_f: 4 * B_pad * 8
     asm.add_imm(10, 26, 1)
     asm.movn(14, 1)
@@ -1419,7 +1420,8 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.b_cond("le", "_use_auto_hg")
     asm.fmov_d(0, 1)
     asm.label("_use_auto_hg")
-    # Guard h_G > 1e-15
+    # Guard finite and h_G > 1e-15
+    _emit_check_finite_d(asm, 0, "_err_degen")
     asm.ldr_d_lit(2, "c_eps")
     asm.fcmp_d(0, 2)
     asm.b_cond("le", "_err_degen")
@@ -1684,6 +1686,7 @@ def build_gpv_binary(out_path: pathlib.Path) -> dict:
     asm.b_cond("le", "_use_auto_hf")
     asm.fmov_d(0, 1)
     asm.label("_use_auto_hf")
+    _emit_check_finite_d(asm, 0, "_err_degen")
     asm.ldr_d_lit(2, "c_eps")
     asm.fcmp_d(0, 2)
     asm.b_cond("le", "_err_degen")

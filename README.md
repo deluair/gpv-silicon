@@ -28,7 +28,7 @@ Zero C compiler, zero assembler, zero linker, zero `libc`/`libm` calls: `silicon
 
 ### Empirical GPV Estimates (`dist/gpv_arm64`, Triweight Kernel, `B = 5,000` Auction-Clustered Bootstrap)
 
-All reserve counterfactuals in the default table evaluate a **discretized, right-truncated valuation distribution** on $[0, \hat{q}_{0.92}(\hat{v})]$ ($M=64$ grid points, rescaled by raw integrated mass $\hat{F}_{\text{raw}}(\hat{q}_{0.92})$ so $\tilde{F}(\hat{q}_{0.92}) = 1$, assuming seller's own valuation $v_0 = 0$). Bracketed intervals on scalar summaries are **95% auction-clustered percentile bootstrap CIs** (`B = 5,000`, `0 / 320,000` sparse grid fallbacks and `0 / 5,000` empty-trim fallbacks in both strata); uniform sup-$t$ critical values $c_{0.95}$ apply to the functional curves $\hat{v}(b)$ and $\hat{f}(v)$.
+All reserve counterfactuals in the default table evaluate a **discretized, right-truncated valuation distribution** on $[0, \hat{q}_{0.92}(\hat{v})]$ ($M=64$ grid points, rescaled by raw integrated mass $\hat{F}_{\text{raw}}(\hat{q}_{0.92})$ so $\tilde{F}(\hat{q}_{0.92}) = 1$, assuming seller's own valuation $v_0 = 0$). Bracketed intervals on scalar summaries are **95% auction-clustered percentile bootstrap CIs** (`B = 5,000`, `0 / 320,000` sparse grid fallbacks and `0 / 5,000` empty-trim fallbacks in both strata): shading/markup CIs and uniform sup-$t$ critical values $c_{0.95}$ (for the functional curves $\hat{v}(b)$ and $\hat{f}(v)$) are computed directly inside `dist/gpv_arm64`, while the Myerson counterfactual CIs ($R(0)$, $r^*$, $R(r^*)$, $\Delta\%$) are computed in Python by `scripts/benchmark.py::_myerson_bootstrap_uncertainty` using the identical `SplitMix64` auction weights.
 
 | Stratum | Auctions ($L$) | Bidders ($I$) | Trimmed Bids ($N_{\text{trim}}/N$) | $h_G$, $h_f$ ($/unit) | Mean Bid Shading $(v-b)/v$ [95% CI] | Raw Mass on $[0, \hat{q}_{0.92}]$ (Excl. Tail) | Truncated $R(0)$ [95% CI] | Truncated $r^*$ [95% CI] ($\Delta v$) | Truncated $R(r^*)$ ($\Delta\%$ [95% CI]) | Sup-$t$ $c_{0.95}$ ($v$, $f$) |
 |---|---:|---:|---:|---:|---|---:|---|---|---|---:|
@@ -87,7 +87,7 @@ Two practical takeaways emerge: (1) across interior truncations `q92`–`q98` wi
 
 ### Binary & Mach-O Properties (`dist/gpv_arm64`)
 
-- **Size:** **16,630 bytes** total signed Mach-O file (`10,160` B `__text` = `2,540` AArch64 instructions, `615` B `__const` rodata, inline SHA-256 ad-hoc `LC_CODE_SIGNATURE`). The `__TEXT` code+rodata payload (`10,775` B) fits inside a single 16 KiB Apple Silicon VM page, and the total signed executable (`16,630` B) is well within the `65,536` B budget.
+- **Size:** **16,630 bytes** total signed Mach-O file (`10,208` B `__text` = `2,552` AArch64 instructions, `615` B `__const` rodata, inline SHA-256 ad-hoc `LC_CODE_SIGNATURE`). The `__TEXT` code+rodata payload (`10,823` B) fits inside a single 16 KiB Apple Silicon VM page, and the total signed executable (`16,630` B) is well within the `65,536` B budget.
 - **NEON & Syscalls:** **272** genuine 128-bit FP64 NEON `.2d` instructions (`454` total NEON/Q ops) and **35** direct XNU `svc #0x80` kernel traps (`open`, `lseek`, `mmap`, `write`, `close`, `exit`).
 - **Dynamic Linking Qualification:** The Mach-O header includes `LC_LOAD_DYLIB /usr/lib/libSystem.B.dylib` strictly because macOS `dyld` requires it for main executables on modern Darwin kernels; `nm -u dist/gpv_arm64` exits 0 with **empty output** (zero symbols imported, zero `libc`/`libm` functions called, zero `__stubs`).
 - **Measured Transcendental ULP Bounds (Zero `libm`, Direct Binary + Exhaustive Verification):**
@@ -98,18 +98,18 @@ Two practical takeaways emerge: (1) across interior truncations `q92`–`q98` wi
 
 | Address | Machine Word | Assembly | Kernel Role |
 |---|---|---|---|
-| `0x100002be8` | `1e63cc20` | `fcsel d0, d1, d3, gt` | Branchless heapsort child selection (`_heapsort_f64`) |
-| `0x100002ec4` | `4ddfcd9b` | `ld1r.2d { v27 }, [x12], #8` | Fused load-and-broadcast `data[j]` in 8-wide KDE |
-| `0x100002f10` | `6ee0c804` | `fcmge.2d v4, v0, #0.0` | Branchless `1 - u^2 >= 0` support mask (lanes 0–1) |
-| `0x100002f14` | `4e241c00` | `and.16b v0, v0, v4` | Zero outside compact support `[-1, 1]` |
-| `0x100002f30` | `6e60dc04` | `fmul.2d v4, v0, v0` | Triweight `(1 - u^2)^2` (4-way unrolled `v0..v3`) |
-| `0x100002f34` | `6e60dc80` | `fmul.2d v0, v4, v0` | Triweight `(1 - u^2)^3` |
-| `0x100002f50` | `4fdc1010` | `fmla.2d v16, v0, v28[0]` | Register-tiled indexed-lane FMA into `v16..v19` accumulators |
-| `0x1000031e8` | `4e69f401` | `fmax.2d v1, v0, v9` | NaN-propagating clamp `z_safe = max(z, -708.0)` (hoisted `v9`) |
-| `0x1000031f0` | `4e618842` | `frintn.2d v2, v2` | Cody–Waite integer multiple $k = \text{rint}(z / \ln 2)$ |
-| `0x1000031f4` | `4eebcc41` | `fmls.2d v1, v2, v11` | Exact range reduction $r = (z - k\ln 2_{\text{hi}}) - k\ln 2_{\text{lo}}$ |
-| `0x100003200` | `4e61cda3` | `fmla.2d v3, v13, v1` | Degree-13 Horner step (`<= 1 ULP`, 18 hoisted constants in `v8..v25`) |
-| `0x1000036c4` | `4e70cc80` | `fmla.2d v0, v4, v16` | Weighted bootstrap AXPY accumulation |
+| `0x100002c14` | `1e63cc20` | `fcsel d0, d1, d3, gt` | Branchless heapsort child selection (`_heapsort_f64`) |
+| `0x100002ef0` | `4ddfcd9b` | `ld1r.2d { v27 }, [x12], #8` | Fused load-and-broadcast `data[j]` in 8-wide KDE |
+| `0x100002f3c` | `6ee0c804` | `fcmge.2d v4, v0, #0.0` | Branchless `1 - u^2 >= 0` support mask (lanes 0–1) |
+| `0x100002f40` | `4e241c00` | `and.16b v0, v0, v4` | Zero outside compact support `[-1, 1]` |
+| `0x100002f5c` | `6e60dc04` | `fmul.2d v4, v0, v0` | Triweight `(1 - u^2)^2` (4-way unrolled `v0..v3`) |
+| `0x100002f60` | `6e60dc80` | `fmul.2d v0, v4, v0` | Triweight `(1 - u^2)^3` |
+| `0x100002f7c` | `4fdc1010` | `fmla.2d v16, v0, v28[0]` | Register-tiled indexed-lane FMA into `v16..v19` accumulators |
+| `0x100003214` | `4e69f401` | `fmax.2d v1, v0, v9` | NaN-propagating clamp `z_safe = max(z, -708.0)` (hoisted `v9`) |
+| `0x10000321c` | `4e618842` | `frintn.2d v2, v2` | Cody–Waite integer multiple $k = \text{rint}(z / \ln 2)$ |
+| `0x100003220` | `4eebcc41` | `fmls.2d v1, v2, v11` | Exact range reduction $r = (z - k\ln 2_{\text{hi}}) - k\ln 2_{\text{lo}}$ |
+| `0x10000322c` | `4e61cda3` | `fmla.2d v3, v13, v1` | Degree-13 Horner step (`<= 1 ULP`, 18 hoisted constants in `v8..v25`) |
+| `0x1000036f0` | `4e70cc80` | `fmla.2d v0, v4, v16` | Weighted bootstrap AXPY accumulation |
 
 ---
 

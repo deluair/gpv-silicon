@@ -432,7 +432,7 @@ int main(int argc, char **argv) {
     const double inv_Im1 = 1.0 / (double)(I - 1);
     double h_G = silverman_bw(bids, N, kid, sort_tmp);
     if (h_G_ovr > 0.0) h_G = h_G_ovr;
-    if (h_G <= 1e-15) return 7;
+    if (!isfinite(h_G) || h_G <= 1e-15) return 7;
     double inv_h_G = 1.0 / h_G;
     double b_min = sort_tmp[0];
     double b_max = sort_tmp[N - 1];

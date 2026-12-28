@@ -214,23 +214,52 @@ def run_gpv_oracle(
 ) -> dict[str, object]:
     """Independent NumPy/SciPy reference implementation of GPV (2000) + bootstrap."""
     bids_2d = np.ascontiguousarray(bids, dtype=np.float64)
+    if bids_2d.ndim != 2:
+        raise ValueError(f"bids must be a 2D (L, I) matrix, got shape {bids_2d.shape}")
+    L, I = bids_2d.shape
+    M = int(n_grid)
+    B = int(n_boot)
+    if L < 2 or L > 1_000_000 or I < 2 or I > 100 or M < 4 or M > 4096 or kernel_id not in (0, 1, 2):
+        raise ValueError(f"Invalid dimensions/kernel: L={L}, I={I}, M={M}, kernel_id={kernel_id}")
+    if B != 0 and (B < 2 or B > 100_000):
+        raise ValueError(f"Invalid n_boot={B}: must be 0 or in [2, 100000]")
+    for pname, pval in (
+        ("rho", rho),
+        ("h_G_override", h_G_override),
+        ("h_f_override", h_f_override),
+        ("b_grid_lo", b_grid_lo),
+        ("b_grid_hi", b_grid_hi),
+        ("v_grid_lo", v_grid_lo),
+        ("v_grid_hi", v_grid_hi),
+    ):
+        if not math.isfinite(pval) or pval < 0.0:
+            raise ValueError(f"Header parameter {pname}={pval} must be finite and non-negative")
+    if b_grid_hi > 0.0 and b_grid_hi <= b_grid_lo:
+        raise ValueError(f"Invalid bid grid bounds: b_grid_hi={b_grid_hi} <= b_grid_lo={b_grid_lo}")
+    if v_grid_hi > 0.0 and v_grid_hi <= v_grid_lo:
+        raise ValueError(f"Invalid valuation grid bounds: v_grid_hi={v_grid_hi} <= v_grid_lo={v_grid_lo}")
     if not np.all(np.isfinite(bids_2d)) or np.any(bids_2d < 0.0):
         raise ValueError("Bids must be finite and non-negative")
-    L, I = bids_2d.shape
     flat = bids_2d.ravel()
     N = flat.size
     if N > 10_000:
         raise ValueError(f"N={N} exceeds Stage-1 O(N^2) safety cap (10,000)")
-    M = n_grid
-    B = n_boot
+    if B >= 2 and (L * N > 100_000_000 or M * B > 100_000_000):
+        raise ValueError(f"Bootstrap workspace cap exceeded: L*N={L * N}, M*B={M * B}")
 
     t0 = time.perf_counter()
 
     h_G = h_G_override if h_G_override > 0.0 else _silverman_bw(flat, kernel_id)
+    if not math.isfinite(h_G) or h_G <= 1e-15:
+        raise ValueError(f"Degenerate or non-finite Stage-1 bandwidth h_G={h_G}")
     b_min = float(flat.min())
     b_max = float(flat.max())
+    if b_max <= b_min:
+        raise ValueError(f"Degenerate bid support: b_min={b_min}, b_max={b_max}")
     trim_lo = b_min + rho * h_G
     trim_hi = b_max - rho * h_G
+    if trim_hi <= trim_lo:
+        raise ValueError(f"Degenerate trimming interval: [{trim_lo}, {trim_hi}]")
 
     # Stage 1: Empirical CDF & Kernel PDF at every observed bid
     u_all = (flat[:, None] - flat[None, :]) / h_G
@@ -238,15 +267,21 @@ def run_gpv_oracle(
     g_bid = _kernel_eval(u_all, kernel_id).sum(axis=1) / (N * h_G)
 
     trim_mask = (flat >= trim_lo) & (flat <= trim_hi)
+    if np.any(g_bid[trim_mask] <= 1e-15):
+        raise ValueError("Degenerate Stage-1 density g_bid <= 1e-15 on trimmed interior")
     trim_flag = trim_mask.astype(np.float64)
     v_bid = np.zeros(N, dtype=np.float64)
     v_bid[trim_mask] = flat[trim_mask] + G_bid[trim_mask] / ((I - 1) * g_bid[trim_mask])
+    if not np.all(np.isfinite(v_bid[trim_mask])):
+        raise ValueError("Non-finite Stage-1 pseudo-valuations")
 
     trim_idx = np.flatnonzero(trim_mask)
     trim_auc = trim_idx // I
     trim_b = flat[trim_mask]
     trim_v = v_bid[trim_mask]
     N_trim = int(trim_b.size)
+    if N_trim < 4:
+        raise ValueError(f"Insufficient trimmed bids: N_trim={N_trim} < 4")
 
     mean_bid_trim = float(trim_b.mean())
     mean_v_trim = float(trim_v.mean())
@@ -257,17 +292,27 @@ def run_gpv_oracle(
     if b_grid_hi <= 0.0:
         b_grid_lo = float(np.quantile(trim_b, 0.05, method="linear"))
         b_grid_hi = float(np.quantile(trim_b, 0.95, method="linear"))
+    if b_grid_hi <= b_grid_lo or not math.isfinite((b_grid_hi - b_grid_lo) / (M - 1)):
+        raise ValueError(f"Degenerate bid grid: [{b_grid_lo}, {b_grid_hi}]")
     b_grid = np.linspace(b_grid_lo, b_grid_hi, M, dtype=np.float64)
     G_grid = (flat[None, :] <= b_grid[:, None]).mean(axis=1)
     g_grid = _kernel_eval((b_grid[:, None] - flat[None, :]) / h_G, kernel_id).sum(axis=1) / (N * h_G)
+    if np.any(g_grid <= 1e-15):
+        raise ValueError("Degenerate Stage-1 density g_grid <= 1e-15 on bid grid")
     v_grid_b = b_grid + G_grid / ((I - 1) * g_grid)
+    if not np.all(np.isfinite(v_grid_b)):
+        raise ValueError("Non-finite Stage-1 inverse bid values on bid grid")
     shade_grid = np.where(v_grid_b > 1e-15, (v_grid_b - b_grid) / v_grid_b, 0.0)
 
     # Stage 2: Valuation density f_hat(v) & Myerson optimal reserve
     h_f = h_f_override if h_f_override > 0.0 else _silverman_bw(trim_v, kernel_id)
+    if not math.isfinite(h_f) or h_f <= 1e-15:
+        raise ValueError(f"Degenerate or non-finite Stage-2 bandwidth h_f={h_f}")
     if v_grid_hi <= 0.0:
         v_grid_lo = 0.0
         v_grid_hi = float(np.quantile(trim_v, 0.92, method="linear"))
+    if v_grid_hi <= v_grid_lo or not math.isfinite((v_grid_hi - v_grid_lo) / (M - 1)):
+        raise ValueError(f"Degenerate valuation grid: [{v_grid_lo}, {v_grid_hi}]")
     val_grid = np.linspace(v_grid_lo, v_grid_hi, M, dtype=np.float64)
     f_grid = _kernel_eval((val_grid[:, None] - trim_v[None, :]) / h_f, kernel_id).sum(axis=1) / (N_trim * h_f)
 
