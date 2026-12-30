@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Keep Python assertions active even when the caller enables optimization.
+unset PYTHONOPTIMIZE
 # 6-Gate Self-Contained Local CI Verification Pipeline for gpv-silicon (zero GitHub-hosted minutes).
 # Supports full Apple Silicon (Darwin arm64) verification and portable Linux/x86_64 mode.
 set -euo pipefail
